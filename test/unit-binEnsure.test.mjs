@@ -239,7 +239,8 @@ describe('binEnsure 轉檔器之集中取得與跨程序只取得一次', functi
                 if (nGet === 1) {
                     try {
                         for (let n of fs.readdirSync(fdCache)) {
-                            if (n.startsWith('.lock-')) {
+                            //只認持有者之正式鎖夾(.lock-<雜湊>);等候行程之暫存夾 .lock-<雜湊>.new-<亂數> 正被清除, 讀其 owner.json 會偶發 ENOENT(2026-11-29 連動跟跑實遇)
+                            if (/^\.lock-[0-9a-f]+$/.test(n)) {
                                 lockLimit = JSON.parse(fs.readFileSync(path.resolve(fdCache, n, 'owner.json'), 'utf8')).limitMs
                             }
                         }
