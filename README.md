@@ -8,8 +8,27 @@ A tool for Markdown to Docx.
 [![npm download](https://img.shields.io/npm/dm/w-md2docx.svg)](https://npmjs.org/package/w-md2docx) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-md2docx.svg)](https://www.jsdelivr.com/package/npm/w-md2docx)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-md2docx/global.html).
+## 定位
+把Markdown轉為Word文件之工具,含目錄與遠端轉檔服務
+
+## 何時用 / 不適用
+- 適用:把含本機圖片之 Markdown 報告轉成 docx(圖片內嵌),可套用 docx 模板
+- 適用:加章節目錄、圖目錄、表目錄並重編頁碼(`toc`),或使圖名、表名與其圖、表同頁(`keepCaption`)
+- 適用:沒有 Word 之機器,以 `rmApiClient`(`cvMdTo`、`health`)呼叫部署於有 Word 之 Windows 上之 `rmApiServer` 轉檔
+- 不適用:執行轉檔之機器(含服務端)非 Windows,或未安裝 Microsoft Word
+- 不適用:只需 html 請用 w-md2html;html 轉 docx 請用 w-html2docx;以模板套印資料產出 docx 請用 w-tmper-docx
+
+## API 一覽
+<!-- wpt:api:start files=WMd2docx.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WMd2docx.cvMdToDocx | fpInMd, fpOutDocx, [opt], [opt.fpInTemp], [opt.fpOutHtml], [opt.optMd2html], [opt.optHtml2docx], [opt.keepCaption], [opt.toc] | Markdown檔轉Docx檔 |
+| WMd2docx.cvMdTo | [opt], [opt.md], [opt.mdBase64], [opt.name], [opt.out], [opt.assets], [opt.dirWork], [opt.fpInTemp], [opt.optMd2html], [opt.optHtml2docx], [opt.keepWork], [opt.keepCaption], [opt.toc] | Markdown內容轉Html與Docx內容 |
+| WMd2docx.addDocxToc | fpDocx, [opt], [opt.labels], [opt.titles], [opt.frontHeadings], [opt.maxLevels], [opt.titleStyle], [opt.headStyles], [opt.pageNumbers], [opt.keepLines], [opt.keepWithObject], [opt.replaceTocStyles], [opt.timeoutMs] | 於docx添加章節目錄、圖目錄、表目錄並重編頁碼 |
+| WMd2docx.rmApiServer | [opt], [opt.port], [opt.host], [opt.token], [opt.maxMb], [opt.dirTemplates], [opt.dirWork], [opt.templateDef], [opt.autoStart] | 建立並啟動Markdown轉Html/Docx之API服務 |
+
+<!-- wpt:api:end -->
 
 ## Core
 > `w-md2docx` is based on `w-md2html` (Markdown to Html) and `w-html2docx` (Html to Docx via `win32com` of `Microsoft Word`), so the docx conversion only runs in `Windows` with `Microsoft Word` installed.
@@ -176,6 +195,25 @@ let r = await WMd2docx.cvMdToDocx('./test/report.md', './test/report.docx', {
 - The ids end with the number the style had in the template that the package shipped before (`01` … `27`), whose style names were the same names with a three-letter prefix of a former owner, the number and the word `報告` in front (for example `<prefix>01報告封面(主標題)`), and the character-linked styles with the suffix ` 字元`. `temp.docx` keeps the page layout, fonts and paragraph formats of that template. Every style name of `temp.docx` is kept by Word when it converts (checked by the tests).
 - The properties of the document (author, last modified by, the name of the attached template and its link) are empty, and `temp.docx` has no attached template.
 
+## 用法
+前置條件:Windows 且已安裝 Microsoft Word;轉檔器由 w-html2docx 於首次轉檔時下載;未給 `fpInTemp` 時,須於含 `node_modules/w-html2docx` 之專案根目錄執行.請自 `src/` 匯入(主入口之 `dist` 目前找不到轉檔器清單 `bin/manifest.json`,轉檔會失敗).
+
+```js
+import WMd2docx from 'w-md2docx/src/WMd2docx.mjs'
+
+async function test() {
+
+    let r = await WMd2docx.cvMdToDocx('./report.md', './report.docx')
+    console.log(r)
+    // => { fpOutDocx: '…', sizeDocx: …, sizeHtml: …, ms: … }
+
+}
+test()
+    .catch((err) => {
+        console.log('catch', err)
+    })
+```
+
 ## Tests
 
 > `npm test` (`mocha --parallel`) needs `Windows` and `Microsoft Word` for the real conversions. The tests that convert for real, and the cache cases of `unit-utils`, first get the converter `htmlToDocx.exe` of `w-html2docx` (about 9 MB) in one place: a `before` hook that calls `WHtml2docx.ensureBins()` (`test/tools/binEnsure.mjs`). The first time it is downloaded from `raw.githubusercontent.com` (or copied from the mirror `W_BIN_MIRROR`) and verified, afterwards it comes from the cache (`bin-cache/` in the folder of `w-html2docx`, or `W_BIN_CACHE`). With `wsemi` `1.9.75` or later the download takes a cross-process lock, so the workers of `mocha --parallel` download it once and the others wait and read the cache; the time limit of the hook follows the download budget of `wsemi` (11 minutes, 21 minutes with a mirror, plus one minute) instead of the 180 seconds of `--timeout`. A machine without network access sets `W_BIN_MIRROR` or fills the cache beforehand, see the section 外部執行檔 of the README of `w-html2docx`. Nothing else in the tests needs the network: `test/unit-binEnsure.test.mjs` uses a mirror on `127.0.0.1`, and the other tests use fake converters or local files.
@@ -193,3 +231,6 @@ Changes after `1.0.18`, together with the dependencies `w-md2html` `^1.1.12` and
 7. **New errors at the hard limits**, see above: a docx over 2 GiB - 1 bytes for `keepCaption` and `toc`, and a result over 401,866,734 bytes for `cvMdTo` and the service (before, `ERR_FS_FILE_TOO_LARGE` or `ERR_STRING_TOO_LONG` without the cause).
 8. **The default `titleStyle` of `toc` is now `報告目錄標題`** (a neutral name, like the default `headStyles`). Before, the default was the TOC-title style of the template that the package shipped before, whose name began with the prefix of a former owner, so every docx made with `toc` and no `titleStyle` listed that name in its style list. A template that has no style named `報告目錄標題` (that includes your copy of the earlier template, which has only the old style) now gets a created centered bold 16pt style for the three TOC titles, where the old style was centered, regular, 14pt. To keep the old look, give `titleStyle` the full name of the old style. A template that has `報告目錄標題`, or a `titleStyle` that you give, is not affected. There is no fallback to the old name.
 9. **The earlier template file is removed, and the package ships `temp.docx` instead.** `temp.docx` is the default template of `rmApiServer` (`templateDef`, so the service now lists `temp.docx` only) and the one every example uses. It has the same layout (page, grid, fonts and paragraph formats) with neutral style names and ids (see Templates above), and its document properties and attached-template link are empty. A client that asks the service for the earlier template by `templateName`, or relies on its style names, has to change; whoever wants the old look keeps a copy of that template of their own and gives its path as `fpInTemp` (or `templateBase64`) and the name of its title style as `titleStyle`.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-md2docx/global.html).
