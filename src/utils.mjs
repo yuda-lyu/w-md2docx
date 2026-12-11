@@ -22,6 +22,12 @@ let mimeHtml = 'text/html; charset=utf-8'
 let mimeDocx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 
+//isImgFdLimit: cvMdTo、cvMdToDocx之opt.imgFdLimit有效值, true為限定於md所在資料夾, false為不限定, 非全空白字串為限定之資料夾(字串判定同w-md2html之imgFdLimit)
+//descImgFdLimit: 無效時訊息之種類描述
+let isImgFdLimit = (v) => v === true || v === false || (isstr(v) && v.trim() !== '')
+let descImgFdLimit = 'true, false or a non-empty string'
+
+
 //keysMd2htmlReq: 服務端請求之optMd2html可轉交w-md2html之鍵(白名單, 只取排版類; 未列之鍵一律忽略, 不拒收)
 //  linkBlank: 連結是否另開新頁, 只影響<a>之target屬性
 //  tableHorizontalAlignmentCenter: 表格是否水平置中, 只影響樣式
@@ -98,6 +104,28 @@ let keysHtml2docxReq = [
  */
 function toErrText(err) {
     return getErrorMessage(err)
+}
+
+
+//stageOfFail: 依轉檔錯誤訊息之固定前綴取轉檔階段名, 供服務端診斷摘要(固定詞彙, 不含訊息內容); 前綴須與cvMdToDocx、cvMdTo之reject訊息一致
+//  md2html、html2docx、keepCaption、toc, 其餘(含非字串)為other
+function stageOfFail(msg) {
+    if (!isstr(msg)) {
+        return 'other'
+    }
+    if (msg.startsWith('Failed to convert md to html: ')) {
+        return 'md2html'
+    }
+    if (msg.startsWith('Failed to convert html to docx: ') || msg.startsWith('docx was not generated')) {
+        return 'html2docx'
+    }
+    if (msg.startsWith('Failed to keep the captions')) {
+        return 'keepCaption'
+    }
+    if (msg.startsWith('Failed to add the TOC: ')) {
+        return 'toc'
+    }
+    return 'other'
 }
 
 
@@ -722,7 +750,10 @@ function isTokenEqual(a, b) {
 export {
     mimeHtml,
     mimeDocx,
+    isImgFdLimit,
+    descImgFdLimit,
     toErrText,
+    stageOfFail,
     retryBusy,
     runExclusive,
     getQueueSize,

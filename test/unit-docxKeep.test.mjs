@@ -33,6 +33,57 @@ describe('docxKeep', function() {
             assert.strict.deepEqual(normLabels('x'), { fig: '圖', tab: '表' })
         })
 
+        //dspec V4: 只讀自有屬性, 讀取拋錯之鍵視為未給
+        it('只讀自有屬性; 讀取拋錯之鍵視為未給(normLabels與prepDocxKeep)', function() {
+            // eslint-disable-next-line no-extend-native
+            Object.prototype.fig = 'Zz'
+            let a = null
+            try {
+                a = normLabels({})
+            }
+            finally {
+                delete Object.prototype.fig
+            }
+            assert.strict.deepEqual(a, { fig: '圖', tab: '表' })
+            let thr = {
+                tab: 'Table',
+                get fig() {
+                    throw new Error('x')
+                },
+            }
+            assert.strict.deepEqual(normLabels(thr), { fig: '圖', tab: 'Table' })
+            let u8 = buildDocx(cover() + pic() + capFig('圖1 系統架構'))
+            //不可列舉: 相依套件(fflate之zipSync)以for-in走訪物件, 可列舉之污染會使其遞迴不止
+            // eslint-disable-next-line no-extend-native
+            Object.defineProperty(Object.prototype, 'labels', { value: { fig: 'Zz' }, enumerable: false, configurable: true, writable: true })
+            let r = null
+            try {
+                r = prepDocxKeep(u8, {})
+            }
+            finally {
+                delete Object.prototype.labels
+            }
+            assert.strict.equal(r.info.figs, 1)
+            let thrLabels = {
+                get labels() {
+                    throw new Error('x')
+                },
+            }
+            assert.strict.equal(prepDocxKeep(u8, thrLabels).info.figs, 1)
+        })
+
+        //opt.debug為true時, 無效之鍵以警告指出標籤、鍵與應給之形式(程式常數, 不含輸入值); 同標籤同鍵每行程只警告一次, 故本案之鍵不與他案重複
+        it('opt.debug為true: 無效之fig、tab以警告指出標籤、鍵與應給之形式(不含輸入值)', function() {
+            let logs = []
+            let r = normLabels({ fig: 'a b', tab: '', debug: true, funLog: (m) => logs.push(m) })
+            assert.strict.deepEqual(r, { fig: '圖', tab: '表' })
+            let d = 'a non-empty string without spaces, quotes and backslashes'
+            assert.strict.deepEqual(logs, [
+                `[w-md2docx normLabels] invalid opt.fig: must be ${d}, using default the default`,
+                `[w-md2docx normLabels] invalid opt.tab: must be ${d}, using default the default`,
+            ])
+        })
+
     })
 
     describe('prepDocxKeep', function() {

@@ -1,4 +1,3 @@
-import get from 'lodash-es/get.js'
 import { unzipSync, strFromU8 } from 'fflate'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
@@ -36,52 +35,43 @@ let tocDef = {
  */
 function normTocOpt(opt = {}) {
 
-    //opt
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    //opt, 只讀自有屬性, 讀取拋錯視為未給(dspec V4); 非一般物件(含true)皆用預設
+    let rd = getOptReader('w-md2docx normTocOpt', isobj(opt) ? opt : {})
 
     //labels, 須為單一字詞(SEQ 識別名稱不可含空白; 引號與反斜線會截斷 TOC 欄位之 \c 參數), 兩者相同時無法區分圖名與表名
-    let labels = normLabels(get(opt, 'labels', {}))
+    let labels = normLabels(rd.read('labels'))
 
     //titles
+    let rdTitles = getOptReader('w-md2docx normTocOpt titles', rd('titles', {}, (v) => isobj(v), 'an object'))
     let titles = {}
     for (let k of ['toc', 'fig', 'tab']) {
-        let v = get(opt, `titles.${k}`, '')
-        titles[k] = isestr(v) ? v : tocDef.titles[k]
+        titles[k] = rdTitles(k, tocDef.titles[k], isestr, 'a non-empty string')
     }
 
     //frontHeadings
-    let frontHeadings = get(opt, 'frontHeadings', null)
-    if (isarr(frontHeadings)) {
-        frontHeadings = frontHeadings.filter(isestr)
-    }
-    else {
-        frontHeadings = [...tocDef.frontHeadings]
-    }
+    let frontHeadings = rd('frontHeadings', tocDef.frontHeadings, (v) => isarr(v), 'an array').filter(isestr)
 
     //maxLevels (正整數, 數字字串亦可; 非預期之輸入如0、小數、'0x10'、Infinity採預設; 超過9者取9)
     //note: 不用 use 'count'(上限 4294967295), 使安全整數範圍內之正整數皆夾到 9, 同修前(ispint)
-    let maxLevels = Math.min(getOptReader('w-md2docx normTocOpt', opt).int('maxLevels', tocDef.maxLevels, { min: 1 }, 'a positive integer'), 9)
+    let maxLevels = Math.min(rd.int('maxLevels', tocDef.maxLevels, { min: 1 }, 'a positive integer'), 9)
 
     //titleStyle
-    let titleStyle = get(opt, 'titleStyle', '')
-    let titleStyleGiven = isestr(titleStyle)
+    let titleStyle = rd('titleStyle', '', isestr, 'a non-empty string')
+    let titleStyleGiven = titleStyle !== ''
     if (!titleStyleGiven) {
         titleStyle = tocDef.titleStyle
     }
 
     //headStyles
-    let headStyles = get(opt, 'headStyles', null)
-    if (!isarr(headStyles) || headStyles.length === 0 || !headStyles.every(isestr)) {
+    let headStyles = rd('headStyles', null, (v) => isarr(v) && v.length > 0 && v.every(isestr), 'a non-empty array of non-empty strings')
+    if (headStyles === null) {
         headStyles = [...tocDef.headStyles]
     }
 
     //pageNumbers, keepLines, keepWithObject, replaceTocStyles
     let bols = {}
     for (let k of ['pageNumbers', 'keepLines', 'keepWithObject', 'replaceTocStyles']) {
-        let v = get(opt, k, null)
-        bols[k] = isbol(v) ? v : tocDef[k]
+        bols[k] = rd(k, tocDef[k], isbol, 'a boolean')
     }
 
     return {

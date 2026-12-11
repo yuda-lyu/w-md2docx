@@ -55,12 +55,17 @@ function readConn(rd, timeoutDef) {
     //port, 給了而無效即拋錯(url給予時亦檢查)
     let port = rd.strictInt('port', null, { use: 'port' }, 'an integer from 1 to 65535')
 
+    //urlFrom, url之來源參數名(程式常數, 供訊息指出)
+    let urlFrom = 'opt.url'
+
     if (url === '') {
 
         //host, 非全空白字串才採用
         let host = rd('host', '', isNonBlank)
+        urlFrom = 'opt.host'
         if (host === '') {
             host = readEnv('WMD2DOCX_HOST')
+            urlFrom = 'WMD2DOCX_HOST'
         }
         if (host === '') {
             host = hostDef
@@ -84,6 +89,12 @@ function readConn(rd, timeoutDef) {
         url = `http://${host}:${port}`
     }
 
+    //帶帳密之網址即拋錯: fetch不接受(每次皆失敗而重試無益), 且錯誤訊息與重試提示可能夾帶帳密; 認證一律用opt.token(訊息不含值)
+    //note: 只在確為http網址而noAuth不通過時拒收, 不合法之host(如含空白)仍由fetch回報, 行為同前
+    if (isHttpUrl(url) && !isHttpUrl(url, { noAuth: true })) {
+        throw new Error(`invalid ${urlFrom}: must not contain a username or password`)
+    }
+
     //token, 去除前後空白; 全空白視為未給而取環境變數WMD2DOCX_TOKEN, 再無則為''
     let token = rd('token', '', isNonBlank)
     if (token === '') {
@@ -95,7 +106,7 @@ function readConn(rd, timeoutDef) {
     let timeoutMs = rd.int('timeoutMs', timeoutDef, { use: 'timer', min: 1 }, 'an integer of milliseconds from 1 to 2147483647')
 
     //maskedUrl, errText
-    //why: 網址可含帳密與內部主機位址, 錯誤訊息與重試提示一律以遮罩後之網址呈現(MD-D15); fetch之錯誤訊息可能夾帶完整請求網址, 以已知秘密取代為遮罩網址
+    //why: 網址可含內部主機位址與路徑, 錯誤訊息與重試提示一律以遮罩後之網址呈現(MD-D15); fetch之錯誤訊息可能夾帶完整請求網址, 以已知秘密取代為遮罩網址
     let maskedUrl = maskDiagUrl(url, { schemes: ['http', 'https'] })
     let secrets = [{ value: url, label: maskedUrl }]
     if (token !== '') {
@@ -223,12 +234,13 @@ function readAssets(md, dirMd) {
  * 將本機Markdown檔送至轉檔服務，取回並寫出Html與(或)Docx
  *
  * 供無Microsoft Word之機器產製docx：讀取本機md與其引用之圖片，送至rmApiServer轉檔後寫回本機。連線層失敗會自動重試；逾時與HTTP錯誤不重試。
- * opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。
+ * 服務端只接受md引用所夾帶之本機相對路徑圖檔、data:與錨點：以網址或絕對路徑引用之圖片(本函數不夾帶)、以..跳出md所在資料夾之相對路徑，服務端回400而reject。
+ * opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；服務網址帶帳密(user:password@)者同樣reject且不連線(認證請用opt.token)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。
  *
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
+ * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，帶帳密(user@)即reject'invalid opt.host: must not contain a username or password'(環境變數所給者訊息指名WMD2DOCX_HOST)，預設'127.0.0.1'
  * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數(可為數字字串)，給了而無效即reject'invalid opt.port: must be an integer from 1 to 65535'；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject'invalid WMD2DOCX_PORT: must be an integer from 1 to 65535')，再無則用22000，預設22000
- * @param {String} [opt.url=''] 輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，''視為未給，預設''
+ * @param {String} [opt.url=''] 輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，帶帳密即reject'invalid opt.url: must not contain a username or password'，''視為未給，預設''
  * @param {String} opt.fpInMd 輸入來源Markdown檔位置字串
  * @param {String} [opt.fpOutDocx=''] 輸入轉出Docx檔位置字串，與fpOutHtml皆未給時預設於md旁產出同名docx，預設''
  * @param {String} [opt.fpOutHtml=''] 輸入轉出Html檔位置字串，預設''
@@ -457,7 +469,7 @@ async function cvMdTo(opt = {}) {
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
  * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數，給了而無效即reject；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject)，再無則用22000，預設22000
- * @param {String} [opt.url=''] 輸入服務完整位址字串，須為http或https網址，給予時覆寫host與port，給了而無效即reject，''視為未給，預設''
+ * @param {String} [opt.url=''] 輸入服務完整位址字串，須為http或https網址，給予時覆寫host與port，給了而無效或帶帳密即reject，''視為未給，預設''
  * @param {String} [opt.token=''] 輸入x-api-token字串，去除前後空白後送出，全空白視為未給，未給則取環境變數WMD2DOCX_TOKEN，預設''
  * @param {Integer} [opt.timeoutMs=20000] 輸入逾時毫秒數，1至2147483647之整數，非預期之值採預設，預設20000
  * @returns {Promise} 回傳Promise，resolve回傳服務端回傳之狀態物件，reject回傳錯誤訊息字串

@@ -126,16 +126,44 @@ describe('rmApiClient', function() {
             assert.strict.deepEqual(calls.map((v) => v.url), ['http://127.0.0.1:8298/api/health'])
         })
 
-        //MD-D15: 網址含帳密時, 訊息與重試之console.log皆不回顯(maskDiagUrl); MD-D12(MD23): retries之Infinity取預設3, 首次重試等候3秒
-        it('url含帳密: reject訊息與重試提示皆遮罩網址; retries為Infinity時採預設3(提示為1/3)', async function() {
+        //MD-D15: 訊息與重試之console.log之服務網址皆遮罩(maskDiagUrl); MD-D12(MD23): retries之Infinity取預設3, 首次重試等候3秒
+        it('reject訊息與重試提示皆遮罩網址; retries為Infinity時採預設3(提示為1/3)', async function() {
             this.timeout(20000)
-            let u = 'http://u:ZZSECRET@127.0.0.1:8297'
+            let u = 'http://127.0.0.1:8297'
             let { value, logs } = await withLogSpy(() => withFetchSpy((x, o, n) => (n === 1 ? errFetch(`fetch failed for ${x}`) : Promise.resolve(fakeRes())), () => cvMdTo({ url: u, fpInMd: './test/report.md', fpOutHtml, retries: Infinity })))
             assert.strict.equal(value.calls.length, 2)
             assert.strict.deepEqual(logs, ['connection failed, retrying in 3s (1/3): fetch failed for http://***/api/convert'])
             let r2 = await withFetchSpy(() => errFetch(`fetch failed for ${u}/api/convert`), () => assert.rejects(cvMdTo({ url: u, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'Unable to connect to the conversion service http://*** (retried 0 times): fetch failed for http://***/api/convert'))
             assert.strict.equal(r2.calls.length, 1)
-            await withFetchSpy(() => errFetch(`fetch failed for ${u}/api/health`), () => assert.rejects(health({ url: u }), (e) => !String(e).includes('ZZSECRET')))
+        })
+
+        //網址帶帳密(user:pass@)於讀opt時即拒收(fetch不支援帶帳密之網址, 原本會當成連線失敗而重試): 不連線、不重試、訊息不含帳密
+        it('url、host、WMD2DOCX_HOST帶帳密即reject且不連線、不重試, 訊息不含帳密', async function() {
+            let msg = (k) => `invalid ${k}: must not contain a username or password`
+            let cases = [
+                [{ url: 'http://u:ZZSECRET@127.0.0.1:8297' }, 'opt.url'],
+                [{ url: 'https://ZZSECRET@127.0.0.1:8297/p' }, 'opt.url'],
+                [{ url: 'http://:ZZSECRET@127.0.0.1:8297' }, 'opt.url'],
+                [{ host: 'u:ZZSECRET@127.0.0.1', port: 8297 }, 'opt.host'],
+                [{ host: 'ZZSECRET@127.0.0.1', port: 8297 }, 'opt.host'],
+            ]
+            for (let [o, k] of cases) {
+                let { value, logs } = await withLogSpy(() => withFetchSpy(() => errFetch(), () => assert.rejects(cvMdTo({ ...o, fpInMd: './test/report.md', fpOutHtml, retries: 3 }), (e) => e === msg(k))))
+                assert.strict.equal(value.calls.length, 0, JSON.stringify(o))
+                assert.strict.deepEqual(logs, [], JSON.stringify(o))
+                let r2 = await withFetchSpy(() => errFetch(), () => assert.rejects(health(o), (e) => e === msg(k)))
+                assert.strict.equal(r2.calls.length, 0, JSON.stringify(o))
+            }
+            await withoutEnv(async () => {
+                try {
+                    process.env.WMD2DOCX_HOST = 'u:ZZSECRET@127.0.0.1'
+                    let { calls } = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ port: 8297 }), (e) => e === msg('WMD2DOCX_HOST')))
+                    assert.strict.equal(calls.length, 0)
+                }
+                finally {
+                    delete process.env.WMD2DOCX_HOST
+                }
+            })
         })
 
         //MD-D12(MD23): 逾時不重試

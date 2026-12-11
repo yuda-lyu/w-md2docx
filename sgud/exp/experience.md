@@ -94,6 +94,24 @@
 - **md1069 之 5 項等價變異(各附出處,日後同類變異可直接援用)**:①用戶端 `msWaits[0]` 改值——`pmRetry` 只以 n≥1 呼叫 `delayMs(n)`(`wsemi/src/pmRetry.mjs` 之 `n++` 在每次嘗試前),第 0 格永不被讀(2 項);②`cvMdTo` 之 `fpInTemp` 預設 `''` 改 `undefined`——下游 `cvMdToDocx` 以 `get(opt, 'fpInTemp', '')` 讀,兩者同映為 `''`;③服務端暫存模板寫檔刪 `flag: 'wx'`——檔名由 `genTmpFilePath` 以 pid＋8 碼 `crypto.randomBytes` 產生,不改 src 無法誘發同名,屬防禦性;④`retryBusy` 之 `get(r, 'reason.code', '')` 預設改 `'x'`——`'x'` 與 `''` 皆非 `EBUSY`/`EPERM`,同走不重試.其餘存活者皆補案殺掉;Word 接線(`addDocxToc` 之 `readTimeoutMs(opt)` 與暫存檔前綴)只有整檔跑 `unit-cvMdToDocx`(真 Word)才殺得到,每項約 3.5 分.
 - **`mdBase64` 不收 `data:` 前綴,`templateBase64`、資產之 base64 收**:前兩者經 `cvMdTo` 之 `isb64` 直接判原字串,後兩者先去前綴;修前 `Buffer.from(<帶前綴字串>, 'base64')` 會把前綴解成雜訊位元組接在 md 前,故前綴從未可用.文件須逐鍵寫,不可三鍵並列一句.
 
+## 服務端限定圖檔來源、診斷輸出固定詞彙與餘下之讀取統一(2026-12-12,md1080,R-SEC-5~6)
+
+- **`imgFdLimit` 之作法**:w-md2html 1.1.80 起有 `opt.imgFdLimit`(`true`＝限定於 md 所在夾,字串＝限定於該夾);本套件函式庫預設不限定,服務端固定帶本請求之工作夾.限定下,絕對路徑、UNC、`..` 跳出、網址、`file:`、`ftp:`、`srcset`/`poster`/`background`/`xlink:href`/CSS 之 `url()`/`image-set()` 等載入類引用一律被拒(統一回 400 固定訊息、不含值);`<style>`、使用者之 `<link>`、`<iframe>`、`<object>`、`<embed>`、`<meta>`、`<svg>` 內之 `<use>` 於 sanitize 階段即被移除,不構成請求(修前亦然,屬依賴行為,測試以「照常轉換且 0 次請求」特徵斷言).`data:` 圖照常通過.
+- **請求之 `optMd2html.imgFdLimit` 不得放寬**:白名單不含此鍵,且函式庫端之 `imgFdLimit` 於 `optMd2html` 展開之後才套用;`optMd2html: { imgFdLimit: false }` 之請求仍回 400(有測).
+- **探測須量「有無被讀、有無被連」而非只看轉檔成敗**:以哨兵圖(含特定顏色)、本機 http 計數器與假分享量測各類引用,修前皆 200(UNC 者 500 且觸及分享),修後 0 次讀取、0 次存取;`data:` 之 SVG 作 `<img>` 於 docx 路徑失敗(Word 無法解析),限定與否皆同,屬既有行為、範圍外.
+- **w-md2html 於引用名稱不符時以 `console.log` 印警告**(`WMd2html.mjs` 之 `getUnresolvedRefs` 一帶,含 md 內 `{…}` 之原文),不受 `funLog`/本套件之診斷詞彙控制;本套件不攔截 console、不改他套件,README 與規則帳本註明,列需裁示(是否向 w-md2html 立案).
+- **修前紅之鏡像**:`git archive HEAD` 取 `src`,再把新測試複製進鏡像;鏡像無 `node_modules`,須自本套件根以鏡像之測試路徑起 mocha,並讓鏡像可見 w-html2docx 之副本(與 md1069 同).鏡像之 `test/tools` 與 `test/_tmp` 亦須齊備.
+- **殘留夾之成因與守門**:套件根目錄曾出現名稱為三個空白之空資料夾——成因為「給了全空白之 `dirWork` 應被拒」之案,在檢查被拿掉(變異或修前碼)時,相對路徑被當成有效而建在 cwd(套件根)下,測試又未清.處置:此類拒收案一律以夾具資料夾為 cwd(`process.chdir` 於 `try/finally`),並斷言該資料夾於測後仍為空(`api-rmApiServer`、`unit-cvMdTo` 各一案).
+- **`opt.logDetail`**:服務端失敗時預設只 `console.error` 固定詞彙(轉檔階段與錯誤類型),`logDetail: true` 才附原訊息(含服務端路徑),權杖一律遮罩;給 `opt.funLog` 則改交其處理(dspec D2).`GET /api/selftest` 失敗與 `POST /api/convert` 之 500 同回固定訊息(環境資訊 `env` 仍保留).測試以 4 次連跑(預設/旗標組合)比對日誌,其中 `logDetail + token` 之一次斷言原文在而權杖不在.
+- **`settings` 之權杖遮罩**:`rmApiServer` 回傳之 `settings.token` 於有權杖時為 `'***'`、無則 `''`,不回原值(呼叫端常把 `settings` 寫入日誌).
+- **請求之 `keepWork`/`keepTmp` 一律忽略**:是否保留工作夾只由服務端 `opt.keepWork`(預設 false)決定.
+- **`isImgFdLimit` 之值域**:`true`、`false` 與非空(trim 後)字串;其餘(`''`、空白、數字、陣列、物件)皆拒,訊息 `invalid opt.imgFdLimit: must be true, false or a non-empty string`.字串形需先 `trim` 判定而不改寫其值.
+- **餘下之 `get(opt, …)` 改 `getOptReader`**:`cvMdToDocx`、`docxToc`、`docxKeep` 三處已統一;寬鬆讀取無效值取預設,僅於 `opt.debug === true` 時警告.**標籤與說明字串不是等價變異**(見 md1069 一節):`docxKeep.normLabels`、`docxToc.normTocOpt` 各補一案以 debug 警告逐字斷言,殺掉 15 個標籤/說明變異;其餘 2 項(`rd.read` 之說明引數與標籤之冗餘重複)證明為等價(重現腳本見報告附件).
+- **mutcheck 之分組與耗時**:預設測試指令為整套 `npm test`,逐變異跑不可行;改以 `--files <單一 src 檔>`＋`--test-files <對應測試檔>` 分組,每組先 `--dry` 檢查 `dry testCmd`.`src/cvMdToDocx.mjs` 之全檔測試含真 Word(約 6.5 分/變異),改以 `--test-cmd` 帶 mocha `--grep` 只跑不需 Word 之 describe(輸入檢查、轉檔器取得失敗、轉檔後處理〔假轉檔器〕),存活者再逐項判定補案或等價.
+- **mutcheck 跑期間禁改被選之 src 與測試檔**(同 md1069),結束後以雜湊核對還原(工具自驗).
+- **`--rerun` 不保證沿用前次之 `--test-cmd`**:前次以 `--test-files`＋`--test-cmd`(`--grep` 只跑不需 Word 之案)併用,重跑只沿用 `--test-files`,實際改跑整檔真 Word(每變異約 5 分);重跑一律明給 `--test-cmd`.中途 `TaskStop` 後 `src/` 留有變異,須 `mutcheck <repo> --restore <該次 out>` 還原並以 `cmp` 對 `<out>/orig/` 回驗.
+- **`cvMdToDocx` 不需 Word 組之補案(md1080 G4:74 變異殺 60,存活 14 → 補案殺 10、等價 4)**:說明/標籤字串變異(7 項)以 `debug: true`＋`funLog` 逐字斷言警告殺掉;「有效之非空 `fpOutHtml` 通過檢查」原只測無效與空值,補一案(`chkPath` 引數變異);`imgHeightReserveLines` 補「鍵存在而值為 `undefined`」案(`||`→`&&`);`imgConvertToBase64` 之恆為 false 以假轉檔器所收之中介 html 無 `data:` 驗證(不需 Word).等價 4 項:`fpOutHtml` 預設值 `''`→`undefined`(唯一消費者 `isestr`)、`chkPath` 之標籤(只比回傳是否為 `''`)、`optMd2html`/`optHtml2docx` 預設值 `{}`→`undefined`(其唯一消費者為展開);證據為 `{...undefined}` 與 `{...{}}` 相同及 `chkPath` 判定表.
+
 ## 其他
 
 - `package.json` 經 `npm i` 後檔尾多一個換行(原無),版本欄位不變.

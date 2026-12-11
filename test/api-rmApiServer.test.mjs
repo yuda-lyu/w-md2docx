@@ -1,10 +1,13 @@
 import fs from 'fs'
 import path from 'path'
+import http from 'http'
 import { pathToFileURL } from 'url'
 import assert from 'assert'
 import rmApiServer from '../src/rmApiServer.mjs'
+import cvMdTo from '../src/cvMdTo.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
 import { parts, buildDocx } from './tools/docxFixture.mjs'
+import { genTallPng } from './tools/imgFixture.mjs'
 import { withForeignBinLock } from './tools/foreignBinLock.mjs'
 
 
@@ -47,10 +50,12 @@ describe('rmApiServer', function() {
         assert.strict.equal(typeof srv.getState, 'function')
         assert.strict.equal(typeof srv.stop, 'function')
         assert.strict.equal(srv.settings.host, '127.0.0.1')
-        assert.strict.equal(srv.settings.token, token)
+        assert.strict.equal(srv.settings.token, '***') //settings不含權杖原值(啟用時為***)
+        assert.strict.equal(JSON.stringify(srv.settings).includes(token), false)
         assert.strict.equal(srv.settings.maxMb, 256)
         assert.strict.equal(srv.settings.maxBytes, 256 * 1024 * 1024)
         assert.strict.equal(srv.settings.dirWork, dirWork)
+        assert.strict.equal(Number.isSafeInteger(srv.settings.nClean) && srv.settings.nClean >= 0, true) //啟動時清除之逾時工作夾數
         assert.strict.equal(srv.settings.templateDef, 'temp.docx')
         assert.strict.equal(/src[\\/]templates$/.test(srv.settings.dirTemplates), true) //預設模板夾為套件 src/templates
         assert.strict.equal(fs.existsSync(dirWork), true) //啟動時建立工作夾
@@ -295,9 +300,10 @@ describe('rmApiServer', function() {
         }
         //K3、V11: opt.debug為true時, maxMb無效之警告指出鍵、應給之形式與所用預設(不含值)
         let logs = []
-        let s4 = await rmApiServer({ maxMb: 'ZZECHO', autoStart: false, dirWork: path.resolve(fdTmp, 'work2'), debug: true, funLog: (m) => logs.push(m) })
+        let s4 = await rmApiServer({ maxMb: 'ZZECHO', keepWork: 'ZZECHO', autoStart: false, dirWork: path.resolve(fdTmp, 'work2'), debug: true, funLog: (m) => logs.push(m) })
         await s4.stop()
         assert.strict.deepEqual(logs.filter((m) => m.startsWith('[w-md2docx rmApiServer] invalid opt.maxMb')), ['[w-md2docx rmApiServer] invalid opt.maxMb: must be a positive number up to 8589934591, using default 256'])
+        assert.strict.deepEqual(logs.filter((m) => m.startsWith('[w-md2docx rmApiServer] invalid opt.keepWork')), ['[w-md2docx rmApiServer] invalid opt.keepWork: must be a boolean, using default the default']) //未給預設值說明時getOptReader用the default(autoStart同)
         assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
     })
 
@@ -326,14 +332,25 @@ describe('rmApiServer', function() {
             [{ dirWork: '   ' }, msgDirWork],
             [{ dirWork: `a${String.fromCharCode(0)}b` }, msgDirWork],
         ]
-        for (let [o, msg] of cases) {
-            await assert.rejects(rmApiServer({ dirWork: dirNew, ...o, autoStart: false }), (e) => {
-                assert.ok(e instanceof Error, msg)
-                assert.strict.equal(e.message, msg)
-                return true
-            })
+        //以夾具資料夾為cwd: 相對之dirWork(如全空白)一旦被放行即建於cwd下, 不得落在套件根(檢查被拿掉時曾於套件根留下空白名稱之殘留夾)
+        let fdCwd = path.resolve(fdTmp, 'cwd-reject')
+        fs.mkdirSync(fdCwd, { recursive: true })
+        let cwd0 = process.cwd()
+        process.chdir(fdCwd)
+        try {
+            for (let [o, msg] of cases) {
+                await assert.rejects(rmApiServer({ dirWork: dirNew, ...o, autoStart: false }), (e) => {
+                    assert.ok(e instanceof Error, msg)
+                    assert.strict.equal(e.message, msg)
+                    return true
+                })
+            }
+        }
+        finally {
+            process.chdir(cwd0)
         }
         assert.strict.equal(fs.existsSync(dirNew), false)
+        assert.strict.deepEqual(fs.readdirSync(fdCwd), []) //無殘留
         await assert.rejects(rmApiServer('x'), (e) => e instanceof Error && e.message === 'invalid opt: must be a readable object')
     })
 
@@ -346,7 +363,9 @@ describe('rmApiServer', function() {
             await s.stop()
         }
         let s = await rmApiServer({ token: ' tk ', autoStart: false, dirWork: path.resolve(fdTmp, 'work2') })
-        assert.strict.equal(s.settings.token, 'tk')
+        assert.strict.equal(s.settings.token, '***') //啟用者遮罩, 認證仍以去除前後空白之值
+        let st = (tk) => s.server.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-token': tk } }).then((r) => r.statusCode)
+        assert.strict.deepEqual([await st('tk'), await st('x')], [200, 401])
         assert.strict.equal((await s.getState()).tokenRequired, true)
         await s.stop()
     })
@@ -608,35 +627,345 @@ describe('rmApiServer', function() {
         assert.strict.deepEqual(fs.readdirSync(dirWorkTpl).filter((v) => v.startsWith('tmpl_')), [])
     })
 
-    //MD-D5: 轉檔失敗(非輸入錯誤)回500與固定訊息, 不回傳服務端內部訊息(含路徑); 詳情只記於服務端(console.error)
-    it('POST /api/convert 轉檔器失敗: 回500與固定訊息, 內部訊息(含服務端路徑)只記於服務端(子程序以假轉檔器reject)', function() {
+    //MD-D5: 轉檔失敗(非輸入錯誤)回500與固定訊息, 不回傳服務端內部訊息(含路徑)
+    //dspec D2: 服務端日誌預設只記固定詞彙之摘要(階段與錯誤類型), 不含轉檔器原文; opt.logDetail為true時記遮罩後之原文, opt.funLog收(label, safe, detail)
+    //  selftest失敗亦回固定訊息(保留env欄位)
+    it('POST /api/convert與GET /api/selftest 轉檔器失敗: 回500與固定訊息; 日誌預設只記摘要, logDetail與funLog才有原文(子程序以假轉檔器reject)', function() {
         this.timeout(180000)
         if (process.platform !== 'win32') {
             this.skip()
         }
-        let portErr = 8208 //固定埠, 與本檔 8201～8207 錯開
+        let msgFailed = 'Failed to convert: an error occurred on the conversion service, please see the service log for details'
         let script = [
+            `let util = await import('node:util')`,
             `let logs = []`,
-            `console.error = (...a) => { logs.push(a.join(' ')) }`,
+            `let kinds = []`,
+            `for (let k of ['error', 'warn', 'log']) { console[k] = (...a) => { kinds.push(k); logs.push(a.map((v) => typeof v === 'string' ? v : util.inspect(v)).join(' ')) } }`,
             `let m = await import(process.env.T_MOD)`,
-            `let s = await m.default({ port: ${portErr}, host: '127.0.0.1', dirWork: process.env.T_WORK })`,
-            `let res = await fetch('http://127.0.0.1:${portErr}/api/convert', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ md: '# t', out: 'docx' }) })`,
-            `let text = await res.text()`,
-            `await s.stop()`,
-            `process.stdout.write('@@RESULT@@' + JSON.stringify({ status: res.status, text, logs }))`,
+            `let funs = []`,
+            `let runs = []`,
+            `for (let o of [{}, { logDetail: true }, { funLog: (...a) => { funs.push(a) } }, { logDetail: true, token: 'zz-secret-token' }]) {`,
+            `    logs.length = 0`,
+            `    kinds.length = 0`,
+            `    funs.length = 0`,
+            `    let s = await m.default({ port: 0, host: '127.0.0.1', dirWork: process.env.T_WORK, ...o })`,
+            `    let u = 'http://127.0.0.1:' + s.server.info.port`,
+            `    let hd = o.token ? { 'x-api-token': o.token } : {}`,
+            `    let res = await fetch(u + '/api/convert', { method: 'POST', headers: { 'content-type': 'application/json', ...hd }, body: JSON.stringify({ md: '# t', out: 'docx' }) })`,
+            `    let convert = { status: res.status, body: await res.json(), logs: [...logs], kinds: [...kinds], funs: [...funs] }`,
+            `    logs.length = 0`,
+            `    kinds.length = 0`,
+            `    funs.length = 0`,
+            `    let res2 = await fetch(u + '/api/selftest', { headers: hd })`,
+            `    let selftest = { status: res2.status, body: await res2.json(), logs: [...logs], kinds: [...kinds], funs: [...funs] }`,
+            `    await s.stop()`,
+            `    runs.push({ convert, selftest })`,
+            `}`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify(runs))`,
         ].join('\n')
-        let res = runWithFakeHtml2docx(script, {
-            reject: 'code[1]:\nerror: com_error at C:\\ZzSecretDir\\job\\x.docx',
+        let runs = runWithFakeHtml2docx(script, {
+            reject: 'code[1]:\nerror: com_error at C:\\ZzSecretDir\\job\\x.docx ref zz-secret-token end',
             env: {
                 T_MOD: pathToFileURL(path.resolve('./src/rmApiServer.mjs')).href,
                 T_WORK: path.resolve(fdTmp, 'work-err'),
             },
         })
-        assert.strict.equal(res.status, 500)
-        assert.strict.deepEqual(JSON.parse(res.text), { success: false, error: 'Failed to convert: an error occurred on the conversion service, please see the service log for details' })
-        assert.strict.equal(res.text.includes('ZzSecretDir'), false)
-        assert.strict.equal(res.logs.some((v) => v.includes('ZzSecretDir')), true) //詳情記於服務端
+        let hasRaw = (v) => v.includes('ZzSecretDir') || v.includes('com_error')
+        for (let [i, r] of runs.entries()) {
+            for (let k of ['convert', 'selftest']) {
+                assert.strict.equal(r[k].status, 500, `${i} ${k}`)
+                assert.strict.equal(r[k].body.success, false, `${i} ${k}`)
+                assert.strict.equal(r[k].body.error, msgFailed, `${i} ${k}`)
+                assert.strict.equal(hasRaw(JSON.stringify(r[k].body.error)), false, `${i} ${k}`)
+            }
+            assert.strict.deepEqual(r.convert.body, { success: false, error: msgFailed }, String(i))
+            assert.strict.deepEqual(Object.keys(r.selftest.body), ['success', 'error', 'ms', 'env'], String(i))
+            assert.strict.equal(r.selftest.body.env.dirWork, path.resolve(fdTmp, 'work-err'), String(i))
+        }
+        //標籤依來源(轉檔、自我檢測)而異, 固定詞彙
+        let labels = { convert: '[w-md2docx rmApiServer] failed to convert', selftest: '[w-md2docx rmApiServer] failed to run the self test' }
+        //預設: 每次失敗經console.error記一則摘要, 帶標籤、階段(固定詞彙)與錯誤類型, 不含原文
+        for (let k of ['convert', 'selftest']) {
+            let logs = runs[0][k].logs
+            assert.strict.equal(logs.length, 1, `${k} ${logs.join(' | ')}`)
+            assert.strict.equal(logs[0].startsWith(labels[k] + ' '), true, logs[0])
+            assert.strict.equal(logs[0].includes('html2docx'), true, logs[0])
+            assert.strict.equal(logs[0].includes('errType'), true, logs[0])
+            assert.strict.equal(hasRaw(logs[0]), false, logs[0])
+            assert.strict.deepEqual(runs[0][k].kinds, ['error'], k)
+        }
+        //logDetail: 經console.error記原文
+        for (let k of ['convert', 'selftest']) {
+            assert.strict.equal(runs[1][k].logs.length, 1, runs[1][k].logs.join(' | '))
+            assert.strict.equal(runs[1][k].logs[0].startsWith(labels[k]), true, runs[1][k].logs[0])
+            assert.strict.equal(hasRaw(runs[1][k].logs[0]), true, runs[1][k].logs[0])
+            assert.strict.deepEqual(runs[1][k].kinds, ['error'], k)
+        }
+        //funLog: 取代console輸出, 收(label, safe, detail); safe為{stage, errType}(轉檔器以字串reject, 無errCode)
+        for (let k of ['convert', 'selftest']) {
+            assert.strict.deepEqual(runs[2][k].logs, [], k)
+            assert.strict.equal(runs[2][k].funs.length, 1, k)
+            let [label, safe, detail] = runs[2][k].funs[0]
+            assert.strict.equal(label, labels[k], k)
+            assert.strict.deepEqual(safe, { stage: 'html2docx', errType: 'string' }, k)
+            assert.strict.equal(hasRaw(JSON.stringify(safe)), false, k)
+            assert.strict.equal(hasRaw(JSON.stringify(detail)), true, k)
+        }
+        //logDetail且設token: 原文中之權杖遮罩
+        for (let k of ['convert', 'selftest']) {
+            let logs = runs[3][k].logs
+            assert.strict.equal(logs.length, 1, logs.join(' | '))
+            assert.strict.equal(hasRaw(logs[0]), true, logs[0])
+            assert.strict.equal(logs[0].includes('zz-secret-token'), false, logs[0])
+            assert.strict.deepEqual(runs[3][k].kinds, ['error'], k)
+        }
         assert.strict.equal(fs.readdirSync(path.resolve(fdTmp, 'work-err')).filter((v) => v.startsWith('job_')).length, 0)
+    })
+
+    //請求之keepWork、keepTmp忽略, 工作夾是否保留由服務端opt.keepWork決定(預設不保留; 非布林值採預設)
+    it('請求之keepWork、keepTmp忽略; 工作夾是否保留由服務端opt.keepWork決定(預設不保留)', async function() {
+        let nJob = (dir) => fs.readdirSync(dir).filter((v) => v.startsWith('job_')).length
+        let res = await post({ md: '# t', out: 'html', keepWork: true, keepTmp: 'true' })
+        assert.strict.equal(res.status, 200)
+        await res.json()
+        assert.strict.equal(nJob(dirWork), 0)
+        for (let [keepWork, n] of [[undefined, 0], ['true', 0], [false, 0], [true, 1]]) {
+            let dir = path.resolve(fdTmp, `work-keep-${String(keepWork)}-${typeof keepWork}`)
+            let s = await rmApiServer({ port: 0, host: '127.0.0.1', dirWork: dir, keepWork })
+            try {
+                let r = await fetch(`http://127.0.0.1:${s.server.info.port}/api/convert`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ md: '# t', out: 'html', keepWork: false }) })
+                assert.strict.equal(r.status, 200)
+                await r.json()
+                assert.strict.equal(nJob(dir), n, String(keepWork))
+            }
+            finally {
+                await s.stop()
+            }
+        }
+    })
+
+    //md1080①(安全): 服務端將資源來源限定於該請求之工作夾(w-md2html之imgFdLimit): 請求之md引用工作夾外之資源即回400固定訊息, 不讀該檔、不查網路分享、不連線
+    //  分類依w-md2html之imgFdLimit: <img>之src須為工作夾內之本機檔(即assets)或data:; srcset、video、audio、source、track、svg之href、background、style之url()等只准data:與#…
+    describe('資源來源限定(imgFdLimit)', function() {
+
+        let msgRefs = 'invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)'
+        let fpSentinel = path.resolve(fdTmp, 'zz-sentinel.png') //工作夾(dirWork/job_x)之外, 相對為../../zz-sentinel.png
+        let png = genTallPng(4, 4, 7).toString('base64')
+        let hits = [] //本機記錄伺服器收到之請求
+        let rec = null
+        let base = ''
+
+        //getCases: [分類, md]; base與哨兵於before後始確定
+        let getCases = () => {
+            let abs = fpSentinel.replace(/\\/g, '/')
+            let fileUrl = pathToFileURL(fpSentinel).href
+            return [
+                ['絕對路徑(md語法)', `![x](<${abs}>)`],
+                ['絕對路徑(img標籤)', `<img src="${fpSentinel}">`],
+                ['..跳出(md語法)', '![x](../../zz-sentinel.png)'],
+                ['..跳出(img標籤)', '<img src="..\\..\\zz-sentinel.png">'],
+                ['UNC', '<img src="\\\\127.0.0.1\\zz-nope-share\\a.png">'],
+                ['裝置命名空間', `<img src="\\\\?\\${fpSentinel}">`],
+                ['協定相對//', `![x](${base.replace('http:', '')}/p.png)`],
+                ['http網址', `![x](${base}/h.png)`],
+                ['file網址(md語法)', `![x](${fileUrl})`],
+                ['file網址(img標籤)', `<img src="${fileUrl}">`],
+                ['srcset', `<img src="data:image/png;base64,${png}" srcset="${base}/s.png 2x">`],
+                ['video之src與poster', `<video src="${base}/v.mp4" poster="${base}/po.png"></video>`],
+                ['audio之source', `<audio><source src="${base}/a.mp3"></audio>`],
+                ['video之track', `<video><track src="${base}/t.vtt"></video>`],
+                ['svg之image href', `<svg><image href="${base}/svg.png" width="1" height="1"></image></svg>`],
+                ['background屬性', `<table background="${base}/bg.png"><tr><td>1</td></tr></table>`],
+                ['style屬性url()', `<div style="background-image:url(${base}/st.png)">x</div>`],
+                ['參照式(md語法)', `![x][r]\n\n[r]: ${base}/ref.png`],
+                ['單引號src', `<img src='${base}/sq.png'>`],
+                ['無引號src', `<img src=${base}/uq.png>`],
+                ['大寫標籤與協定', `<IMG SRC="${base.replace('http', 'HTTP')}/up.png">`],
+                ['picture之source srcset', `<picture><source srcset="${base}/pic.png"><img src="data:image/png;base64,${png}"></picture>`],
+                ['input type=image', `<input type="image" src="${base}/in.png">`],
+                ['svg之xlink:href', `<svg><image xlink:href="${base}/xl.png" width="1" height="1"></image></svg>`],
+                ['svg之fill url()', `<svg><rect width="1" height="1" fill="url(${base}/f.svg#g)"></rect></svg>`],
+                ['style之image-set()', `<div style="background-image:image-set('${base}/is.png' 1x)">x</div>`],
+                ['CSS跳脫之url()', `<div style="background-image:\\75rl(${base}/esc.png)">x</div>`],
+                ['template內之img', `<template><img src="${base}/tpl.png"></template>`],
+                ['ftp網址', '![x](ftp://127.0.0.1/zz.png)'],
+            ].map(([name, v]) => [name, `# t\n\n${v}\n`])
+        }
+
+        //spyFs: 記錄以哨兵或網路分享路徑呼叫之讀檔與查詢, 回傳{seen,restore}
+        let spyFs = () => {
+            let seen = { read: [], share: [] }
+            let restores = []
+            let wrap = (obj, name, isRead) => {
+                let org = obj[name]
+                let w = function(p, ...rest) {
+                    let s = String(p)
+                    if (isRead && s.includes('zz-sentinel')) {
+                        seen.read.push(name)
+                    }
+                    if (s.includes('zz-nope-share')) {
+                        seen.share.push(name)
+                    }
+                    return org.call(this, p, ...rest)
+                }
+                Object.assign(w, org) //保留realpathSync.native等屬性
+                obj[name] = w
+                restores.push(() => {
+                    obj[name] = org
+                })
+            }
+            for (let k of ['readFileSync', 'openSync', 'readFile', 'open', 'createReadStream', 'copyFileSync']) {
+                wrap(fs, k, true)
+            }
+            for (let k of ['readFile', 'open']) {
+                wrap(fs.promises, k, true)
+            }
+            for (let k of ['statSync', 'lstatSync', 'existsSync', 'accessSync', 'realpathSync']) {
+                wrap(fs, k, false)
+            }
+            return {
+                seen,
+                restore: () => {
+                    restores.reverse().forEach((f) => f())
+                },
+            }
+        }
+
+        before(async function() {
+            fs.writeFileSync(fpSentinel, genTallPng(4, 4, 99))
+            rec = http.createServer((req, res) => {
+                hits.push(req.url)
+                res.writeHead(200, { 'content-type': 'image/png' })
+                res.end(genTallPng(4, 4, 200))
+            })
+            await new Promise((resolve) => rec.listen(0, '127.0.0.1', resolve))
+            base = `http://127.0.0.1:${rec.address().port}`
+        })
+
+        after(async function() {
+            await new Promise((resolve) => rec.close(resolve))
+        })
+
+        it('偵測器自檢: 程式庫直接呼叫(未限定)引用工作夾外之哨兵時, 讀檔偵測有紀錄', async function() {
+            let spy = spyFs()
+            try {
+                await cvMdTo({ md: `# t\n\n![x](../../zz-sentinel.png)`, out: 'html', dirWork })
+            }
+            finally {
+                spy.restore()
+            }
+            assert.strict.equal(spy.seen.read.length > 0, true)
+        })
+
+        it('POST /api/convert out=html: 各類引用皆回400固定訊息, 不讀哨兵檔、不查網路分享、不連線', async function() {
+            this.timeout(60000)
+            let got = []
+            let want = []
+            for (let [name, md] of getCases()) {
+                hits.length = 0
+                let spy = spyFs()
+                let status = 0
+                let body = null
+                try {
+                    let res = await post({ md, out: 'html' })
+                    status = res.status
+                    body = await res.json()
+                }
+                finally {
+                    spy.restore()
+                }
+                got.push([name, status, body.success, body.error || '', spy.seen.read.length, spy.seen.share.length, hits.length])
+                want.push([name, 400, false, msgRefs, 0, 0, 0])
+            }
+            assert.strict.deepEqual(got, want)
+        })
+
+        //請求之optMd2html非白名單鍵一律忽略, 不得放寬服務端之限定
+        it('POST /api/convert: 請求給optMd2html.imgFdLimit=false亦不放寬, 引用夾外資源仍回400', async function() {
+            let res = await post({ md: `![x](${base}/o.png)`, out: 'html', optMd2html: { imgFdLimit: false } })
+            let body = await res.json()
+            assert.strict.deepEqual([res.status, body.success, body.error], [400, false, msgRefs])
+        })
+
+        //link、iframe、object、embed、meta、svg之use由清洗(w-md2html)移除, 轉換照常且不讀不連
+        it('POST /api/convert: 清洗移除之載入元素(link、iframe、object、embed、meta refresh、svg use)照常轉換、輸出不含其網址、不連線', async function() {
+            hits.length = 0
+            let md = [
+                '# t',
+                `<link rel="stylesheet" href="${base}/l.css">`,
+                `<iframe src="${base}/if.html"></iframe>`,
+                `<object data="${base}/ob.png"></object>`,
+                `<embed src="${base}/em.png">`,
+                `<meta http-equiv="refresh" content="0;url=${base}/me">`,
+                `<svg><use href="${base}/use.svg#a"></use></svg>`,
+            ].join('\n\n')
+            let res = await post({ md, out: 'html' })
+            let body = await res.json()
+            assert.strict.equal(res.status, 200, JSON.stringify(body).slice(0, 300))
+            let h = Buffer.from(body.html.base64, 'base64').toString('utf8')
+            for (let s of ['/l.css', '/if.html', '/ob.png', '/em.png', '/me"', '/use.svg']) {
+                assert.strict.equal(h.includes(`${base}${s}`), false, s)
+            }
+            assert.strict.deepEqual(hits, [])
+        })
+
+        it('POST /api/convert: 工作夾內之相對圖(含夾內之..)、data:圖、超連結、頁內錨點與data:之url()照常轉換', async function() {
+            hits.length = 0
+            let md = [
+                '# t',
+                '![a](pics/圖.svg)',
+                '<img src="pics/../pics/圖.svg">',
+                `![d](data:image/png;base64,${png})`,
+                `[外部連結](${base}/link)`,
+                '[錨點](#t)',
+                `<div style="background-image:url(data:image/png;base64,${png})">x</div>`,
+                `<style>p{background:url(${base}/se.png)}</style>`, //style元素於清洗時連同CSS移除(w-md2html), 非輸出中之引用
+            ].join('\n\n')
+            let res = await post({ md, out: 'html', assets: [{ path: 'pics/圖.svg', base64: svgB64 }] })
+            let body = await res.json()
+            assert.strict.equal(res.status, 200, JSON.stringify(body).slice(0, 300))
+            let h = Buffer.from(body.html.base64, 'base64').toString('utf8')
+            assert.strict.equal([...h.matchAll(/<img\b[^>]*?\ssrc="data:image\/png;base64,/g)].length, 3)
+            assert.strict.equal(h.includes(`href="${base}/link"`), true)
+            assert.strict.equal(h.includes('/se.png'), false)
+            assert.strict.deepEqual(hits, [])
+        })
+
+        it('POST /api/convert out=docx: 各類引用皆回400, 中介html不交予轉檔器(Word); 工作夾內之相對圖照常(子程序以假轉檔器記錄)', function() {
+            this.timeout(180000)
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let fpFixture = path.resolve(fdTmp, 'fixture-refs.docx')
+            fs.writeFileSync(fpFixture, buildDocx(parts.cover() + parts.body('內容。')))
+            let script = [
+                `let m = await import(process.env.T_MOD)`,
+                `let s = await m.default({ port: 0, host: '127.0.0.1', dirWork: process.env.T_WORK })`,
+                `let post = async (body) => { let res = await fetch('http://127.0.0.1:' + s.server.info.port + '/api/convert', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); let j = await res.json(); return { status: res.status, error: j.error || '' } }`,
+                `let got = []`,
+                `for (let [name, md] of JSON.parse(process.env.T_CASES)) { got.push({ name, ...await post({ md, out: 'docx' }) }) }`,
+                `let nBad = (globalThis.fakeHtml2docxHtml || []).length`,
+                `let ok = await post({ md: '# t\\n\\n![a](pics/a.png)', out: 'docx', assets: [{ path: 'pics/a.png', base64: process.env.T_PNG }] })`,
+                `let htmls = globalThis.fakeHtml2docxHtml || []`,
+                `await s.stop()`,
+                `process.stdout.write('@@RESULT@@' + JSON.stringify({ got, nBad, ok, nHtml: htmls.length, hasRel: htmls.length === 1 && htmls[0].includes('pics\\\\a.png') }))`,
+            ].join('\n')
+            let res = runWithFakeHtml2docx(script, {
+                fpDocx: fpFixture,
+                env: {
+                    T_MOD: pathToFileURL(path.resolve('./src/rmApiServer.mjs')).href,
+                    T_WORK: path.resolve(fdTmp, 'work-refs'),
+                    T_CASES: JSON.stringify(getCases()),
+                    T_PNG: png,
+                },
+            })
+            assert.strict.deepEqual(res.got, getCases().map(([name]) => ({ name, status: 400, error: msgRefs })))
+            assert.strict.equal(res.nBad, 0)
+            assert.strict.deepEqual(res.ok, { status: 200, error: '' })
+            assert.strict.equal(res.nHtml, 1)
+            assert.strict.equal(res.hasRel, true)
+        })
+
     })
 
 })

@@ -76,6 +76,77 @@ describe('cvMdToDocx 輸入檢查(不需Word)', function() {
         await assert.rejects(cvMdToDocx('./test/report.md', fpOut, { fpInTemp: './test/nope.docx' }), (e) => e === 'fpInTemp does not exist')
     })
 
+    //以下各案之md引用不存在之圖: 通過opt檢查者於md轉html階段reject(不啟動Word), 據以區分「opt被拒」與「opt通過」
+    let fdIn = path.resolve(fdTmpRoot, 'input-opt', 'in')
+    let fpMdMiss = path.resolve(fdIn, 'a.md')
+    let fpOutMiss = path.resolve(fdTmpRoot, 'input-opt', 'a.docx')
+    let isReach = (e) => typeof e === 'string' && e.startsWith('Failed to convert md to html: ') && !e.includes('imgFdLimit')
+
+    before(function() {
+        fs.mkdirSync(fdIn, { recursive: true })
+        fs.writeFileSync(fpMdMiss, '![x](../zz-nope-out.png)\n')
+    })
+
+    after(function() {
+        fs.rmSync(path.resolve(fdTmpRoot, 'input-opt'), { recursive: true, force: true })
+    })
+
+    //md1080①: opt.imgFdLimit限定資源來源(true為md所在資料夾, 字串為該夾), 於讀圖與轉Word前reject; 未給、null、false不限定; optMd2html.imgFdLimit不得放寬
+    it('opt.imgFdLimit: 引用夾外資源即於md轉html階段reject(不啟動Word); 給了而非true、false或非空字串即reject', async function() {
+        let msg = 'Failed to convert md to html: 1 resource reference(s) are not allowed by opt.imgFdLimit'
+        for (let v of [true, fdIn]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), (e) => e === msg, String(v))
+        }
+        await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: true, optMd2html: { imgFdLimit: fdTmpRoot } }), (e) => e === msg)
+        //未給或null時opt不覆寫optMd2html之imgFdLimit(程式庫呼叫端自行給之限定照用; 預設值取false而非undefined)
+        for (let v of [undefined, null]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v, optMd2html: { imgFdLimit: fdIn } }), (e) => e === msg, String(v))
+        }
+        for (let v of [undefined, null, false, fdTmpRoot]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), isReach, String(v))
+        }
+        for (let v of [5, '', '   ', {}, ['a']]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), (e) => e === 'invalid opt.imgFdLimit: must be true, false or a non-empty string', JSON.stringify(v))
+        }
+        assert.strict.equal(fs.existsSync(fpOutMiss), false)
+    })
+
+    //dspec V4、K3: opt須為一般物件; fpOutHtml為寫入目標, 給了而無效即拒(固定訊息)
+    it('opt非一般物件、fpOutHtml給了而無效即reject; undefined、null、{}與空字串之fpOutHtml照常', async function() {
+        for (let v of ['x', 5, [], Object.create({ fpOutHtml: path.resolve(fdTmpRoot, 'input-opt', 'proto.html') })]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, v), (e) => e === 'invalid opt: must be a readable object', String(Array.isArray(v) ? 'array' : typeof v))
+        }
+        for (let v of [5, true, {}, '   ', `a${String.fromCharCode(0)}.html`]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { fpOutHtml: v }), (e) => e === 'invalid opt.fpOutHtml: must be a non-blank path string without NUL (or an empty string for the default)', JSON.stringify(v))
+        }
+        for (let v of [undefined, null, {}, { fpOutHtml: '' }, { fpOutHtml: null }]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, v), isReach, JSON.stringify(v))
+        }
+    })
+
+    //K3: 有效之fpOutHtml(非空白路徑字串)通過檢查, 轉檔於md轉html階段(缺圖)才reject, 而非被opt檢查拒絕
+    it('有效之非空fpOutHtml通過opt檢查(於md轉html階段才reject)', async function() {
+        let fpHtml = path.resolve(fdTmpRoot, 'input-opt', 'kept.html')
+        await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { fpOutHtml: fpHtml }), isReach)
+        await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { fpOutHtml: path.relative(process.cwd(), fpHtml) }), isReach)
+    })
+
+    //K3、V11: fpInTemp、optMd2html、optHtml2docx無效時採預設; opt.debug為true時警告指出鍵與應給之形式(不含值); 有效值不警告
+    it('fpInTemp、optMd2html、optHtml2docx無效時採預設, debug時警告指出鍵與形式(不含值); 有效值不警告', async function() {
+        let logs = []
+        let funLog = (m) => logs.push(m)
+        let mine = () => logs.filter((m) => m.startsWith('[w-md2docx cvMdToDocx]'))
+        await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { optMd2html: {}, optHtml2docx: {}, debug: true, funLog }), isReach)
+        assert.strict.deepEqual(mine(), [])
+        await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { fpInTemp: 5, optMd2html: 'ZZECHO', optHtml2docx: 'ZZECHO', debug: true, funLog }), isReach)
+        assert.strict.deepEqual(mine(), [
+            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be an object, using default the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be an object, using default the default',
+            '[w-md2docx cvMdToDocx] invalid opt.fpInTemp: must be a non-empty string, using default the default',
+        ])
+        assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
+    })
+
 })
 
 
@@ -1024,14 +1095,15 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
 
     it('imgHeightReserveLines: 未給時以4傳予w-html2docx, 給數字、null或其他值原樣傳下(由w-html2docx判斷), 呼叫端之optHtml2docx不被改動', function() {
         this.timeout(180000)
-        //cases: 依序為 opt 未給 optHtml2docx、空物件、僅含他鍵、6、0、null、-1、'x'、optHtml2docx 非物件
+        //cases: 依序為 opt 未給 optHtml2docx、空物件、僅含他鍵、6、0、null、-1、'x'、optHtml2docx 非物件、鍵存在而值為 undefined
         let scriptOpt = [
             `let m = await import(process.env.T_MOD)`,
-            `let cases = [undefined, {}, { imgRatioWidthMax: 0.5 }, { imgHeightReserveLines: 6 }, { imgHeightReserveLines: 0 }, { imgHeightReserveLines: null }, { imgHeightReserveLines: -1 }, { imgHeightReserveLines: 'x' }, 'str']`,
+            `let cases = [undefined, {}, { imgRatioWidthMax: 0.5 }, { imgHeightReserveLines: 6 }, { imgHeightReserveLines: 0 }, { imgHeightReserveLines: null }, { imgHeightReserveLines: -1 }, { imgHeightReserveLines: 'x' }, 'str', { imgHeightReserveLines: undefined }]`,
             `let snap = JSON.stringify(cases)`,
             `for (let o of cases) { await m.default(process.env.T_MD, process.env.T_DOCX, o === undefined ? {} : { optHtml2docx: o }) }`,
             `let opts = globalThis.fakeHtml2docxOpts`,
-            `process.stdout.write('@@RESULT@@' + JSON.stringify({ got: opts.map((v) => v.imgHeightReserveLines), other: opts[2].imgRatioWidthMax, unchanged: JSON.stringify(cases) === snap }))`,
+            `let kept = Object.hasOwn(cases[9], 'imgHeightReserveLines') && cases[9].imgHeightReserveLines === undefined`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ got: opts.map((v) => v.imgHeightReserveLines), other: opts[2].imgRatioWidthMax, unchanged: JSON.stringify(cases) === snap && kept }))`,
         ].join('\n')
         let res = runWithFakeHtml2docx(scriptOpt, {
             fpDocx: fpNoHead,
@@ -1041,9 +1113,32 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
                 T_DOCX: path.resolve(fdTmp, 'reserve.docx'),
             },
         })
-        assert.strict.deepEqual(res.got, [4, 4, 4, 6, 0, null, -1, 'x', 4])
+        assert.strict.deepEqual(res.got, [4, 4, 4, 6, 0, null, -1, 'x', 4, 4])
         assert.strict.equal(res.other, 0.5) //其餘設定照傳
         assert.strict.equal(res.unchanged, true)
+    })
+
+    //中介html恆以本機路徑引用圖(imgConvertToBase64恆為false, 置於optMd2html展開之後, 呼叫端給true亦不採用), 不需Word即可由假轉檔器所收之html驗證
+    it('optMd2html給imgConvertToBase64:true亦不得使中介html內嵌base64(傳予w-html2docx之html無data:圖)', function() {
+        this.timeout(180000)
+        let fpMdImg = path.resolve(fdTmp, 'img.md')
+        fs.writeFileSync(path.resolve(fdTmp, 'p.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+        fs.writeFileSync(fpMdImg, '# 圖\n\n![甲](p.png)\n', 'utf8')
+        let scriptImg = [
+            `let m = await import(process.env.T_MOD)`,
+            `await m.default(process.env.T_MD, process.env.T_DOCX, { optMd2html: { imgConvertToBase64: true } })`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ html: globalThis.fakeHtml2docxHtml[0] }))`,
+        ].join('\n')
+        let res = runWithFakeHtml2docx(scriptImg, {
+            fpDocx: fpNoHead,
+            env: {
+                T_MOD: pathToFileURL(path.resolve('./src/cvMdToDocx.mjs')).href,
+                T_MD: fpMdImg,
+                T_DOCX: path.resolve(fdTmp, 'img.docx'),
+            },
+        })
+        assert.strict.equal(/<img\b/.test(res.html), true) //圖確實有引用
+        assert.strict.equal(res.html.includes('data:'), false)
     })
 
     it('w-html2docx失敗訊息之提示: 以[E_xxx]開頭(轉檔器取不到)附README指引; can not find folder for tmp.docx附cwd與預設模板提示; 其餘(含圖片解析不到)原樣傳出', function() {
@@ -1104,6 +1199,42 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.equal(res.r, null)
         assert.strict.equal(res.err, 'Failed to add the TOC: Failed to prepare the TOC: docx is too large to be read into memory in one piece (2147483648 bytes, over the limit of 2147483647 bytes = 2 GiB)')
         assert.strict.equal(res.exists, false)
+    })
+
+    //dspec V4、K9: 只讀opt之自有屬性(原型上之同名鍵不採用), 讀取拋錯之鍵視為未給
+    it('opt之鍵只讀自有屬性; 讀取拋錯之鍵視為未給', function() {
+        this.timeout(180000)
+        let scriptOpt = [
+            `import fs from 'fs'`,
+            `let m = await import(process.env.T_MOD)`,
+            `let out = []`,
+            `let run = async (opt, k, v) => {`,
+            `    globalThis.fakeHtml2docxOpts = []`,
+            `    if (k) { Object.defineProperty(Object.prototype, k, { value: v, enumerable: false, configurable: true, writable: true }) }`, //不可列舉: 相依套件以for-in走訪物件
+            `    let r = null, err = null`,
+            `    try { r = await m.default(process.env.T_MD, process.env.T_DOCX, opt) } catch (e) { err = String(e) }`,
+            `    finally { if (k) { delete Object.prototype[k] } }`,
+            `    out.push({ err, hasKeep: r !== null && Object.hasOwn(r, 'keepCaption'), hasToc: r !== null && Object.hasOwn(r, 'toc'), hasHtml: r !== null && Object.hasOwn(r, 'fpOutHtml'), hasTemp: globalThis.fakeHtml2docxOpts.length === 1 && Object.hasOwn(globalThis.fakeHtml2docxOpts[0], 'fpInTemp') })`,
+            `}`,
+            `await run({}, 'fpInTemp', 'Z:/zz-nope.docx')`,
+            `await run({}, 'keepCaption', true)`,
+            `await run({}, 'toc', true)`,
+            `await run({}, 'fpOutHtml', process.env.T_PROTO_HTML)`,
+            `await run({ get optMd2html() { throw new Error('x') }, get optHtml2docx() { throw new Error('x') }, get fpInTemp() { throw new Error('x') }, get keepCaption() { throw new Error('x') }, get toc() { throw new Error('x') } })`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ out, wrote: fs.existsSync(process.env.T_PROTO_HTML) }))`,
+        ].join('\n')
+        let res = runWithFakeHtml2docx(scriptOpt, {
+            fpDocx: fpFig,
+            env: {
+                T_MOD: pathToFileURL(path.resolve('./src/cvMdToDocx.mjs')).href,
+                T_MD: fpMd,
+                T_DOCX: path.resolve(fdTmp, 'own.docx'),
+                T_PROTO_HTML: path.resolve(fdTmp, 'proto.html'),
+            },
+        })
+        let ok = { err: null, hasKeep: false, hasToc: false, hasHtml: false, hasTemp: false }
+        assert.strict.deepEqual(res.out, [ok, ok, ok, ok, ok])
+        assert.strict.equal(res.wrote, false)
     })
 
 })

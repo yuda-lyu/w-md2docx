@@ -1,0 +1,30 @@
+# 規則帳本:驅動 Word 之方式與模板
+
+## 一、規則(以規則為單位,非以缺陷站點為單位)
+
+### R-AV-1 不以獨立腳本檔驅動 Word(Gitea #53,2026-11-02 由「隔離訊息」改為「不落地」)
+
+- 規則:`addDocxToc` 以 Windows PowerShell 5.1(`powershell.exe`,Windows 內建)經 COM 驅動 Word 更新欄位,腳本以 `-NoProfile -NonInteractive -EncodedCommand <UTF-16LE base64>` 帶於命令列,**不寫成任何腳本檔**(.ps1、.vbs、暫存腳本皆無);原因:獨立之 `updateDocxToc.vbs` 曾被 Microsoft Defender 以機器學習誤判為 `Trojan:Script/ObfusScript.A!ml`(任何程式一讀取即隔離),且 VBScript 已公告淘汰.
+  - 路徑不拼進腳本字串:由環境變數 `W_MD2DOCX_SRC`、`W_MD2DOCX_DST` 帶入(`execPs` 於呼叫期間暫設 `process.env`、落定後還原;`-EncodedCommand` 之後不可再接引數,實測會被拒);含空白、中文與 `&^%!;,='` `` ` `` `$"` 之路徑原樣通過.
+  - 輸出格式、離開碼、訊息字頭與舊 vbs 相同:成功 `toc=<n> tof=<n> pages=<n>` + `ok`、離開碼 0;失敗 `error: <原因>`、離開碼 1,字頭 `cannot start Microsoft Word: `/`open failed: `/`update failed: `/`save failed: `(另存失敗時統計行在前);缺環境變數為用法錯誤、離開碼 2.原因文字之換行折為空格(舊 vbs 保留換行).
+  - 各階段 try/catch 分段(對應 `On Error Resume Next` 與分段檢查);失敗先印錯誤、再關閉文件與 Word;`$word.Quit([ref]0)`、`$doc.Close([ref]0)` **須 `[ref]`**(實測 `Quit(0)` 擲「引數應該是 PSReference」,被收尾 `catch {}` 吞掉,WINWORD 每次殘留一個);`$ProgressPreference` 置首行(否則 stderr 被導向時先輸出 CLIXML 進度);stdout 設 UTF-8,`execProcess` 以 `codeCmd: 'auto'`(stdout UTF-8、stderr 系統字碼頁各自判定);`fromClixml` 還原未捕捉例外之 CLIXML.
+  - src 與打包不含 .vbs/.ps1;腳本僅含 ASCII;編碼後命令列 5,384 字元(上限 32,767).
+- 盤點:Grep `cscript|wscript|\.vbs|\.ps1|powershell` `src/`(glob 加 `!**/*.vbs`);`ls src` 無 .vbs/.ps1.
+- 站點全集:`src/addDocxToc.mjs:26`(`psScript`)、`:97`(`execPs`)、`:126`(`runWord`)——全套件驅動 Word 之腳本僅此一處.測試資產 `test/tools/figurePages.vbs`(量測圖名頁碼,`imgFixture.mjs` 以 cscript 執行)為**另一個獨立 .vbs**,不在本規則範圍,見〈已知限制〉.
+- 判準:`src/` 無 .vbs/.ps1、原始碼不呼叫 cscript/wscript、`package.json` 不提 .vbs;執行前後系統暫存夾與套件目錄無新增 .ps1;成功與各階段失敗後無本次新啟動之 WINWORD.
+- 測試:`test/unit-addDocxToc.test.mjs`(腳本 ASCII/不含路徑/命令列長度、無腳本檔、`fromClixml`、`execPs` 環境變數原樣帶入與還原、離開碼/未捕捉例外/逾時、用法錯誤與 Word 無法啟動之字頭)、`test/unit-cvMdToDocx.test.mjs`(〈addDocxToc Word更新〉無 .ps1 落地與暫存檔清除〔md407 自 `unit-addDocxToc` 移入,R-TEST-1〕;〈Word更新腳本(PowerShell)〉真 Word:成功/open/update/save 各字頭與無 WINWORD 殘留;〈powershell.exe無法啟動〉;〈README之TOC節〉).
+- 不做/限制:受限語言模式(Constrained Language Mode,AppLocker/WDAC)下 `New-Object -ComObject` 被禁,無法以此法驅動 Word(模擬實測 `Cannot create type`);逾時時 `powershell.exe` 樹被結束而 COM 啟動之 WINWORD 不在其中,可能殘留(與舊 cscript 作法相同);`execProcess` 無 `env` 選項,故暫設 `process.env`(呼叫端須序列化,`addDocxToc` 經 `runExclusive`).
+- 作業守則:不再有須避讀之 .vbs;`test/tools/figurePages.vbs` 未動.
+
+### R-TPL-1 隨套件附帶之模板與預設樣式名稱須中性,且經真 Word 驗證不被更名(Gitea #96,2026-11-07)
+
+- 規則:
+  1. `src/templates/` 只附中性模板 `temp.docx`:樣式名稱不帶業主、計畫或其簡稱(README〈Templates〉之表為其清單),樣式 id 前綴為 `Rpt`,文件屬性之作者/最後修改者/套用範本名稱皆空,無附加模板(`attachedTemplate`)與其外部連結.不附任何帶業主樣式之模板(原模板已於本輪移除,需要舊外觀之使用端自備模板並給 `fpInTemp` 與 `titleStyle`);`rmApiServer` 之 `templateDef` 預設 `temp.docx`.
+  2. 預設樣式名稱皆為中性:`toc.titleStyle`=`報告目錄標題`、`toc.headStyles`=`['章標題','節標題','小節標題']`;其名稱出現在產出 docx 之樣式清單.
+  3. 樣式名稱不得為 Word 內建樣式之本地化名稱:繁體中文版 Word 以「目錄標題」為內建樣式 TOC Heading 之本地化名稱,自訂樣式同名時於轉檔時被更名為「目錄標題1」(2026-11-07 Word 16 實測),使模板自有之樣式不被沿用(`idOf` 找不到),另建者於另存時亦被更名(「目錄標題2」).故預設名稱不用「目錄標題」;更動預設名稱或模板樣式名稱時,須以真 Word 確認轉檔後仍為原名(模板全部樣式名稱經 Word 轉檔後皆保留,28 個報告樣式中僅「目錄標題」曾被更名).
+  4. 無舊名相容:模板只有舊名樣式而未給 `titleStyle` 者,三目錄標題改用新建之置中粗體樣式(README〈Breaking changes〉8、9).
+- 排版不變:`temp.docx` 與原模板之差異僅為樣式名稱、樣式 id 前綴、`settings.xml` 之 `attachedTemplate` 與其 rels、`docProps` 之作者/最後修改者/範本名稱;其餘部件逐位元組相同,`styles.xml`/`numbering.xml`/`document.xml` 將對照表反向套回後與原模板逐字相同(2026-11-07 驗證,腳本不入 repo,因原模板已移除而不能重跑);以真 Word 對同一 md(封面、2 層標題、圖、表、`toc`、`keepCaption`)用原模板與 `temp.docx` 各轉一次(`titleStyle` 各用其自有之目錄標題樣式):`toc` 回傳(項目數、頁數 6、`levels`、`lists`)相同、圖尺寸相同、全部 `sectPr`(頁面、邊界、行格線、頁碼)相同,`document.xml` 將 pStyle/rStyle/tblStyle 之 id 換為樣式名稱、新名反向還原後逐字相同(25,103 字元;Word 另存會自行重編部分樣式 id 如 `Rpt11`→`aff2`,故不以 id 比對).
+- 盤點:Grep `titleStyle|headStyles` `src/`;`ls src/templates`(只有 `temp.docx`);Grep 模板外之 `\.docx` 範例路徑(`README.md`、`g.mjs`、`src/` JSDoc、`test/`)皆為 `temp.docx`.
+- 站點全集:`src/docxToc.mjs:17`(`tocDef.titleStyle`)、`:20`(`headStyles`)、`:349-355`(模板無該樣式時另建並於呼叫端指定時提示)、`src/addDocxToc.mjs:170`(JSDoc)、`src/rmApiServer.mjs:108,160`(`templateDef`)、`src/cvMdToDocx.mjs:47,112`(舉例)、`README.md`(範例、〈Templates〉、〈Breaking changes〉8、9)、`g.mjs:12`.
+- 測試:`test/unit-docxToc.test.mjs`〈未給titleStyle(temp.docx與內建模板)〉〈模板只有舊名樣式…〉〈temp.docx(本套件所附之中性模板)〉(自訂段落樣式清單、樣式 id 前綴、參照皆有對應、文件屬性與附加模板為空、A4/邊界/行格線、預設名稱不為「目錄標題」);`test/unit-cvMdToDocx.test.mjs`〈toc:true且未給titleStyle(temp.docx)〉〈…(模板只有舊名樣式)〉(真 Word:三目錄標題之樣式名稱、模板全部樣式名稱經轉檔後原名保留、樣式 id 前綴;衍生模板於 `test/_tmp`);`test/api-rmApiServer.test.mjs`、`test/api-rmApiClient.test.mjs`(模板清單只有 `temp.docx`).
+- 限制:w-html2docx 內建模板含頁首頁尾,其上 `toc: true` 於真 Word 被拒(`TOC check failed (1): the cover section should have no footer`),修改前即存在、與樣式名稱無關,範圍外未修,見〈已知限制〉;故真 Word 之測試用 `temp.docx` 與其衍生模板.

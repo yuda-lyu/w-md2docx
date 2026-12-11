@@ -71,6 +71,46 @@ describe('docxToc', function() {
             }
         })
 
+        //dspec V4: 只讀自有屬性, 讀取拋錯之鍵視為未給(各鍵)
+        it('只讀自有屬性; 讀取拋錯之鍵視為未給', function() {
+            let def = normTocOpt()
+            let keys = ['labels', 'titles', 'frontHeadings', 'maxLevels', 'titleStyle', 'headStyles', 'pageNumbers', 'keepLines', 'keepWithObject', 'replaceTocStyles']
+            let vals = { labels: { fig: 'Zz' }, titles: { toc: 'Zz' }, frontHeadings: ['Zz'], maxLevels: 5, titleStyle: 'Zz', headStyles: ['Zz'], pageNumbers: false, keepLines: false, keepWithObject: false, replaceTocStyles: false }
+            for (let k of keys) {
+                //原型上之同名鍵不採用
+                // eslint-disable-next-line no-extend-native
+                Object.prototype[k] = vals[k]
+                let o = null
+                try {
+                    o = normTocOpt({})
+                }
+                finally {
+                    delete Object.prototype[k]
+                }
+                assert.strict.deepEqual(o, def, k)
+                //讀取拋錯
+                let thr = {}
+                Object.defineProperty(thr, k, {
+                    enumerable: true,
+                    get() {
+                        throw new Error('x')
+                    },
+                })
+                assert.strict.deepEqual(normTocOpt(thr), def, k)
+            }
+            //titles之子鍵亦只讀自有屬性
+            // eslint-disable-next-line no-extend-native
+            Object.prototype.toc = 'Zz'
+            let o2 = null
+            try {
+                o2 = normTocOpt({ titles: {} })
+            }
+            finally {
+                delete Object.prototype.toc
+            }
+            assert.strict.deepEqual(o2.titles, def.titles)
+        })
+
         it('labels: 可部分覆寫; 空字串、非字串、含空白引號反斜線者退回預設; 兩者相同時皆退回預設', function() {
             assert.strict.deepEqual(normTocOpt({ labels: { fig: 'Figure', tab: 'Table' } }).labels, { fig: 'Figure', tab: 'Table' })
             assert.strict.deepEqual(normTocOpt({ labels: { fig: 'Figure' } }).labels, { fig: 'Figure', tab: '表' })
@@ -106,6 +146,27 @@ describe('docxToc', function() {
             assert.strict.equal(o.replaceTocStyles, false)
             assert.strict.deepEqual(normTocOpt({ headStyles: [] }).headStyles, ['章標題', '節標題', '小節標題'])
             assert.strict.deepEqual(normTocOpt({ headStyles: ['A', 1] }).headStyles, ['章標題', '節標題', '小節標題'])
+        })
+
+        //opt.debug為true時, 無效之鍵以警告指出標籤、鍵與應給之形式(程式常數, 不含輸入值); 同標籤同鍵每行程只警告一次, 故本案之鍵不與他案重複(maxLevels已於前案)
+        it('opt.debug為true: 無效之titles、frontHeadings、titleStyle、headStyles與各布林鍵以警告指出標籤、鍵與應給之形式; titles內之無效值以titles自身之debug指出', function() {
+            let logs = []
+            let funLog = (m) => logs.push(m)
+            normTocOpt({ debug: true, funLog, titles: 5, frontHeadings: 5, titleStyle: 5, headStyles: [], pageNumbers: 'x', keepLines: 'x', keepWithObject: 'x', replaceTocStyles: 'x' })
+            let t = '[w-md2docx normTocOpt]'
+            assert.strict.deepEqual(logs, [
+                `${t} invalid opt.titles: must be an object, using default the default`,
+                `${t} invalid opt.frontHeadings: must be an array, using default the default`,
+                `${t} invalid opt.titleStyle: must be a non-empty string, using default the default`,
+                `${t} invalid opt.headStyles: must be a non-empty array of non-empty strings, using default the default`,
+                `${t} invalid opt.pageNumbers: must be a boolean, using default the default`,
+                `${t} invalid opt.keepLines: must be a boolean, using default the default`,
+                `${t} invalid opt.keepWithObject: must be a boolean, using default the default`,
+                `${t} invalid opt.replaceTocStyles: must be a boolean, using default the default`,
+            ])
+            logs.length = 0
+            normTocOpt({ titles: { debug: true, funLog, toc: 5, fig: '', tab: [] } })
+            assert.strict.deepEqual(logs, ['toc', 'fig', 'tab'].map((k) => `[w-md2docx normTocOpt titles] invalid opt.${k}: must be a non-empty string, using default the default`))
         })
 
     })

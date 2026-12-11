@@ -129,9 +129,20 @@ describe('cvMdTo', function() {
     it('dirWork給了而無效(非字串/全空白/含NUL)則reject且不建資料夾; 空字串用預設(MD-D13)', async function() {
         let msg = 'invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)'
         let dirBad = path.resolve(fdTmp, 'bad' + String.fromCharCode(0) + 'dir')
-        await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: 5 }), (e) => e === msg)
-        await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: '   ' }), (e) => e === msg)
-        await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: dirBad }), (e) => e === msg)
+        //以夾具資料夾為cwd: 相對之dirWork(如全空白)一旦被放行即建於cwd下, 不得落在套件根(檢查被拿掉時曾於套件根留下空白名稱之殘留夾)
+        let fdCwd = path.resolve(fdTmp, 'cwd-reject')
+        fs.mkdirSync(fdCwd, { recursive: true })
+        let cwd0 = process.cwd()
+        process.chdir(fdCwd)
+        try {
+            await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: 5 }), (e) => e === msg)
+            await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: '   ' }), (e) => e === msg)
+            await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: dirBad }), (e) => e === msg)
+        }
+        finally {
+            process.chdir(cwd0)
+        }
+        assert.strict.deepEqual(fs.readdirSync(fdCwd), []) //無殘留
         assert.strict.deepEqual(fs.readdirSync(fdTmp).filter((v) => v.startsWith('job_') || v.startsWith('bad')), [])
     })
 
@@ -262,6 +273,94 @@ describe('cvMdTo', function() {
         assert.strict.equal(srcs.length, 2)
         assert.strict.equal(srcs.every((v) => v.startsWith('data:image/png;base64,')), true, srcs.map((v) => v.slice(0, 40)).join(' | '))
         assert.strict.equal(/job_[0-9A-Za-z]/.test(h), false) //不含工作夾路徑
+    })
+
+})
+
+
+//md1080①: 程式庫直接呼叫預設不限定資源來源(同修前), opt.imgFdLimit給了始限定: true為本次工作夾(即md所在資料夾), 字串為該資料夾
+describe('cvMdTo opt.imgFdLimit', function() {
+
+    let fdTmp = path.resolve('./test/_tmp/unit-cvMdTo-limit')
+    let dirWork = path.resolve(fdTmp, 'work')
+    let fdAllowed = path.resolve(fdTmp, 'allowed')
+    let fpOutside = path.resolve(fdTmp, 'zz-out.png') //工作夾(work/job_x)之外, 相對為../../zz-out.png
+    let toHtml = (r) => Buffer.from(r.html.base64, 'base64').toString('utf8')
+    let msgRefs = 'Failed to convert md to html: 1 resource reference(s) are not allowed by opt.imgFdLimit'
+    let png = ''
+
+    before(function() {
+        fs.mkdirSync(fdAllowed, { recursive: true })
+        let buf = genTallPng(4, 4, 33)
+        png = buf.toString('base64')
+        fs.writeFileSync(fpOutside, buf)
+        fs.writeFileSync(path.resolve(fdAllowed, 'a.png'), buf)
+    })
+
+    after(function() {
+        fs.rmSync(fdTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+    })
+
+    let nImgData = (r) => [...toHtml(r).matchAll(/<img\b[^>]*?\ssrc="data:image\/png;base64,/g)].length
+
+    it('未給、null、false時不限定(同修前): 夾外之圖照常內嵌', async function() {
+        for (let v of [undefined, null, false]) {
+            let r = await cvMdTo({ md: '![x](../../zz-out.png)', out: 'html', dirWork, imgFdLimit: v })
+            assert.strict.equal(nImgData(r), 1, String(v))
+        }
+    })
+
+    //未給或null時opt不覆寫optMd2html之imgFdLimit(程式庫呼叫端自行給之限定照用; 預設值取false而非undefined)
+    it('未給或null之opt.imgFdLimit不覆寫optMd2html.imgFdLimit', async function() {
+        for (let v of [undefined, null]) {
+            await assert.rejects(cvMdTo({ md: '![x](../../zz-out.png)', out: 'html', dirWork, imgFdLimit: v, optMd2html: { imgFdLimit: fdAllowed } }), (e) => e === msgRefs, String(v))
+        }
+        assert.strict.equal(fs.readdirSync(dirWork).filter((v) => v.startsWith('job_')).length, 0)
+    })
+
+    it('true限定於本次工作夾: 資產照常, 夾外之圖reject; optMd2html.imgFdLimit不得放寬; 字串限定於該資料夾', async function() {
+        let r = await cvMdTo({ md: '![x](a.png)', out: 'html', dirWork, imgFdLimit: true, assets: [{ path: 'a.png', base64: png }] })
+        assert.strict.equal(nImgData(r), 1)
+        await assert.rejects(cvMdTo({ md: '![x](../../zz-out.png)', out: 'html', dirWork, imgFdLimit: true }), (e) => e === msgRefs)
+        await assert.rejects(cvMdTo({ md: '![x](../../zz-out.png)', out: 'html', dirWork, imgFdLimit: true, optMd2html: { imgFdLimit: fdTmp } }), (e) => e === msgRefs)
+        let r2 = await cvMdTo({ md: `![x](<${path.resolve(fdAllowed, 'a.png').replace(/\\/g, '/')}>)`, out: 'html', dirWork, imgFdLimit: fdAllowed })
+        assert.strict.equal(nImgData(r2), 1)
+        await assert.rejects(cvMdTo({ md: '![x](../../zz-out.png)', out: 'html', dirWork, imgFdLimit: fdAllowed }), (e) => e === msgRefs)
+        assert.strict.equal(fs.readdirSync(dirWork).filter((v) => v.startsWith('job_')).length, 0)
+    })
+
+    it('給了而非true、false或非空字串即reject且不建作業夾', async function() {
+        let dirNone = path.resolve(fdTmp, 'work-bad')
+        for (let v of [5, 0, '', '   ', {}, ['a']]) {
+            await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: dirNone, imgFdLimit: v }), (e) => e === 'invalid opt.imgFdLimit: must be true, false or a non-empty string', JSON.stringify(v))
+        }
+        assert.strict.equal(fs.existsSync(dirNone), false)
+    })
+
+    it('out=docx: 引用夾外資源即reject且不呼叫轉檔器; 資產照常交轉檔器(子程序以假轉檔器取代w-html2docx)', function() {
+        this.timeout(180000)
+        if (process.platform !== 'win32') {
+            this.skip()
+        }
+        let fpFixture = path.resolve(fdTmp, 'fixture-nohead.docx')
+        fs.writeFileSync(fpFixture, buildDocx(parts.cover() + parts.body('內容。')))
+        let script = [
+            `let m = await import(process.env.T_MOD)`,
+            `let err = null`,
+            `await m.default({ md: '![x](../../zz-out.png)', out: 'docx', dirWork: process.env.T_WORK, imgFdLimit: true }).catch((e) => { err = e })`,
+            `let nBad = (globalThis.fakeHtml2docxOpts || []).length`,
+            `let r = await m.default({ md: '![x](a.png)', out: 'docx', dirWork: process.env.T_WORK, imgFdLimit: true, assets: [{ path: 'a.png', base64: process.env.T_PNG }] })`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ err, nBad, nOk: (globalThis.fakeHtml2docxOpts || []).length, hasDocx: typeof r.docx === 'object' }))`,
+        ].join('\n')
+        let res = runWithFakeHtml2docx(script, {
+            fpDocx: fpFixture,
+            env: {
+                T_MOD: pathToFileURL(path.resolve('./src/cvMdTo.mjs')).href,
+                T_WORK: dirWork,
+                T_PNG: png,
+            },
+        })
+        assert.strict.deepEqual(res, { err: msgRefs, nBad: 0, nOk: 1, hasDocx: true })
     })
 
 })

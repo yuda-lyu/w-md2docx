@@ -14,7 +14,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import WMd2html from 'w-md2html/src/WMd2html.mjs'
 import cvMdToDocx from './cvMdToDocx.mjs'
-import { mimeHtml, mimeDocx, toErrText, retryBusy, toSafeName, writeAssets, transErrAsset, assertB64Fit } from './utils.mjs'
+import { mimeHtml, mimeDocx, toErrText, retryBusy, toSafeName, writeAssets, transErrAsset, assertB64Fit, isImgFdLimit, descImgFdLimit } from './utils.mjs'
 
 
 /**
@@ -34,6 +34,7 @@ import { mimeHtml, mimeDocx, toErrText, retryBusy, toSafeName, writeAssets, tran
  * @param {Array} [opt.assets=[]] 輸入md內引用之相對路徑資產陣列，格式[{path,base64}]，路徑或base64無效時reject以'invalid assets[i].'開頭之訊息(見utils之writeAssets)，預設[]
  * @param {String} [opt.dirWork=''] 輸入工作資料夾根位置字串，未給或空字串則用系統暫存夾下之w-md2docx，給了而無效(非字串、全空白、含NUL)時reject 'invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)'且不建立任何資料夾，預設''
  * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔位置字串，未給則由w-html2docx使用其內建模板，預設''
+ * @param {Boolean|String} [opt.imgFdLimit=false] 輸入限定資源來源之資料夾，true為本次作業夾(只准assets所給之圖檔)，非全空白字串為該資料夾(相對路徑以cwd解析；md與assets一律寫於本次作業夾，故指向他處時引用assets所給之圖亦被拒，一般應給true)，轉html與轉docx皆套用；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或非空字串時reject 'invalid opt.imgFdLimit: must be true, false or a non-empty string'且不建立任何資料夾。md內容來自不受信任來源時應給true，預設false
  * @param {Object} [opt.optMd2html={}] 輸入傳予w-md2html之設定物件，預設{}
  * @param {Object} [opt.optHtml2docx={}] 輸入傳予w-html2docx之設定物件，其imgHeightReserveLines未給時由cvMdToDocx預設4(行格線模板之圖片下方預留格數，給null停用)，預設{}
  * @param {Boolean} [opt.keepWork=false] 輸入是否保留工作資料夾供除錯布林值，預設false
@@ -58,14 +59,16 @@ async function cvMdTo(opt = {}) {
 
     let msStart = Date.now()
 
-    //opt 一律於建立作業夾前讀完; 嚴格(給了而無效即 reject, dspec K3 例外): mdBase64(決定轉換之內容)、dirWork(寫入與刪除之位置); 其餘無效採預設
+    //opt 一律於建立作業夾前讀完; 嚴格(給了而無效即 reject, dspec K3 例外): mdBase64(決定轉換之內容)、dirWork(寫入與刪除之位置)、imgFdLimit(安全); 其餘無效採預設
     let rd = null
     let mdBase64 = ''
     let dirWork = ''
+    let imgFdLimit = false
     try {
         rd = getOptReader('w-md2docx cvMdTo', opt)
         mdBase64 = rd.strict('mdBase64', '', (v) => v === '' || (isstr(v) && isb64(v)), 'a base64 string')
         dirWork = rd.strict('dirWork', '', (v) => v === '' || chkPath(v, 'opt.dirWork', { nonBlank: true }) === '', 'a non-blank path string without NUL (or an empty string for the default)')
+        imgFdLimit = rd.strict('imgFdLimit', false, isImgFdLimit, descImgFdLimit)
     }
     catch (err) {
         return Promise.reject(toErrText(err))
@@ -121,6 +124,12 @@ async function cvMdTo(opt = {}) {
     let dirJob = path.resolve(dirWork, `job_${genID(16)}`)
     fs.mkdirSync(dirJob, { recursive: true })
 
+    //imgFdLimit之限定資料夾(true為本次作業夾); 置於optMd2html展開之後, 其不得放寬; 轉docx時一併傳予cvMdToDocx
+    let optLimit = {}
+    if (imgFdLimit !== false) {
+        optLimit.imgFdLimit = imgFdLimit === true ? dirJob : imgFdLimit
+    }
+
     let rt = {
         name,
         out,
@@ -152,7 +161,7 @@ async function cvMdTo(opt = {}) {
             //why: 回傳內容須可獨立使用, 故不論 optMd2html 如何一律內嵌(置於展開之後, 呼叫端不得覆寫); 與轉 docx 用之中介 html 分開產製,
             //     後者以工作夾內圖檔之絕對路徑引用圖片, 工作夾於回傳後即刪除
             let errHtml = null
-            await retryBusy(() => WMd2html(fpMd, fpHtml, { ...optMd2html, imgConvertToBase64: true }))
+            await retryBusy(() => WMd2html(fpMd, fpHtml, { ...optMd2html, ...optLimit, imgConvertToBase64: true }))
                 .catch((err) => {
                     errHtml = toErrText(err)
                 })
@@ -176,6 +185,7 @@ async function cvMdTo(opt = {}) {
                 optHtml2docx,
                 keepCaption: keepCaption === undefined ? false : keepCaption,
                 toc: toc === undefined ? false : toc,
+                ...optLimit,
             })
                 .catch((err) => {
                     errDocx = transErrAsset(toErrText(err))

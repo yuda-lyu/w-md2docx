@@ -927,7 +927,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line150">line 150</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line147">line 147</a>
     </li></ul></dd>
     
 
@@ -1086,7 +1086,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line173">line 173</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line170">line 170</a>
     </li></ul></dd>
     
 
@@ -1245,7 +1245,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line318">line 318</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line346">line 346</a>
     </li></ul></dd>
     
 
@@ -1387,7 +1387,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line298">line 298</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line326">line 326</a>
     </li></ul></dd>
     
 
@@ -1557,7 +1557,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line224">line 224</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line252">line 252</a>
     </li></ul></dd>
     
 
@@ -1672,7 +1672,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxToc.mjs.html">docxToc.mjs</a>, <a href="docxToc.mjs.html#line520">line 520</a>
+        <a href="docxToc.mjs.html">docxToc.mjs</a>, <a href="docxToc.mjs.html#line510">line 510</a>
     </li></ul></dd>
     
 
@@ -1855,7 +1855,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line495">line 495</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line523">line 523</a>
     </li></ul></dd>
     
 
@@ -2257,7 +2257,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvMdTo.mjs.html">cvMdTo.mjs</a>, <a href="cvMdTo.mjs.html#line57">line 57</a>
+        <a href="cvMdTo.mjs.html">cvMdTo.mjs</a>, <a href="cvMdTo.mjs.html#line58">line 58</a>
     </li></ul></dd>
     
 
@@ -2690,6 +2690,49 @@ console.log(r)
 
         <tr>
             
+                <td class="name"><code>imgFdLimit</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+|
+
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入限定資源來源之資料夾，true為本次作業夾(只准assets所給之圖檔)，非全空白字串為該資料夾(相對路徑以cwd解析；md與assets一律寫於本次作業夾，故指向他處時引用assets所給之圖亦被拒，一般應給true)，轉html與轉docx皆套用；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或非空字串時reject 'invalid opt.imgFdLimit: must be true, false or a non-empty string'且不建立任何資料夾。md內容來自不受信任來源時應給true，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
                 <td class="name"><code>optMd2html</code></td>
             
 
@@ -2961,13 +3004,14 @@ console.log(r)
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>將本機Markdown檔送至轉檔服務，取回並寫出Html與(或)Docx</p>
 <p>供無Microsoft Word之機器產製docx：讀取本機md與其引用之圖片，送至rmApiServer轉檔後寫回本機。連線層失敗會自動重試；逾時與HTTP錯誤不重試。
-opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。</p></li></ul></dd>
+服務端只接受md引用所夾帶之本機相對路徑圖檔、data:與錨點：以網址或絕對路徑引用之圖片(本函數不夾帶)、以..跳出md所在資料夾之相對路徑，服務端回400而reject。
+opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；服務網址帶帳密(user:password@)者同樣reject且不連線(認證請用opt.token)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line260">line 260</a>
+        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line272">line 272</a>
     </li></ul></dd>
     
 
@@ -3153,7 +3197,7 @@ console.log(r)
                 </td>
             
 
-            <td class="description last"><p>輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'</p></td>
+            <td class="description last"><p>輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，帶帳密(user@)即reject'invalid opt.host: must not contain a username or password'(環境變數所給者訊息指名WMD2DOCX_HOST)，預設'127.0.0.1'</p></td>
         </tr>
 
     
@@ -3233,7 +3277,7 @@ console.log(r)
                 </td>
             
 
-            <td class="description last"><p>輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，''視為未給，預設''</p></td>
+            <td class="description last"><p>輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，帶帳密即reject'invalid opt.url: must not contain a username or password'，''視為未給，預設''</p></td>
         </tr>
 
     
@@ -3832,7 +3876,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvMdToDocx.mjs.html">cvMdToDocx.mjs</a>, <a href="cvMdToDocx.mjs.html#line54">line 54</a>
+        <a href="cvMdToDocx.mjs.html">cvMdToDocx.mjs</a>, <a href="cvMdToDocx.mjs.html#line57">line 57</a>
     </li></ul></dd>
     
 
@@ -4028,7 +4072,7 @@ console.log(r)
                 </td>
             
 
-            <td class="description last"><p>輸入設定物件，預設{}</p>
+            <td class="description last"><p>輸入設定物件，須為一般物件(給了而非一般物件時reject 'invalid opt: must be a readable object')，只讀其自有屬性，預設{}</p>
                 <h6>Properties</h6>
                 
 
@@ -4054,6 +4098,49 @@ console.log(r)
     </thead>
 
     <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>imgFdLimit</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+|
+
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入限定資源來源之資料夾，true為fpInMd所在資料夾，非全空白字串為該資料夾(相對路徑以cwd解析)；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則於md轉html階段reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或非空字串時reject 'invalid opt.imgFdLimit: must be true, false or a non-empty string'。md內容來自不受信任來源時應給true，預設false</p></td>
+        </tr>
+
     
 
         <tr>
@@ -4131,7 +4218,7 @@ console.log(r)
                 </td>
             
 
-            <td class="description last"><p>輸入另存中介Html檔位置字串，此檔為供Word轉檔之中介檔，以本機絕對路徑引用圖片而不自足(圖檔移走即無法顯示)，要自足之Html請改用w-md2html或cvMdTo之out為'html'；未給則中介檔產於系統暫存夾並於轉檔後刪除，預設''</p></td>
+            <td class="description last"><p>輸入另存中介Html檔位置字串，此檔為供Word轉檔之中介檔，以本機絕對路徑引用圖片而不自足(圖檔移走即無法顯示)，要自足之Html請改用w-md2html或cvMdTo之out為'html'；未給或空字串則中介檔產於系統暫存夾並於轉檔後刪除，給了而無效(非字串、全空白、含NUL)時reject 'invalid opt.fpOutHtml: must be a non-blank path string without NUL (or an empty string for the default)'，預設''</p></td>
         </tr>
 
     
@@ -4690,7 +4777,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line110">line 110</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line107">line 107</a>
     </li></ul></dd>
     
 
@@ -4872,7 +4959,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line189">line 189</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line217">line 217</a>
     </li></ul></dd>
     
 
@@ -4986,7 +5073,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line44">line 44</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line41">line 41</a>
     </li></ul></dd>
     
 
@@ -5145,7 +5232,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line473">line 473</a>
+        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line485">line 485</a>
     </li></ul></dd>
     
 
@@ -5406,7 +5493,7 @@ console.log(r)
                 </td>
             
 
-            <td class="description last"><p>輸入服務完整位址字串，須為http或https網址，給予時覆寫host與port，給了而無效即reject，''視為未給，預設''</p></td>
+            <td class="description last"><p>輸入服務完整位址字串，須為http或https網址，給予時覆寫host與port，給了而無效或帶帳密即reject，''視為未給，預設''</p></td>
         </tr>
 
     
@@ -5563,7 +5650,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line83">line 83</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line80">line 80</a>
     </li></ul></dd>
     
 
@@ -5722,7 +5809,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line70">line 70</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line67">line 67</a>
     </li></ul></dd>
     
 
@@ -5881,7 +5968,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line57">line 57</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line54">line 54</a>
     </li></ul></dd>
     
 
@@ -6040,7 +6127,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line96">line 96</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line93">line 93</a>
     </li></ul></dd>
     
 
@@ -6199,7 +6286,7 @@ console.log(r)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line712">line 712</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line740">line 740</a>
     </li></ul></dd>
     
 
@@ -6391,7 +6478,7 @@ console.log(isTokenEqual('abd', 'abc'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line690">line 690</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line718">line 718</a>
     </li></ul></dd>
     
 
@@ -6556,7 +6643,7 @@ console.log(isTokenEqual('abd', 'abc'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line636">line 636</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line664">line 664</a>
     </li></ul></dd>
     
 
@@ -6903,7 +6990,7 @@ console.log(isTokenEqual('abd', 'abc'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line672">line 672</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line700">line 700</a>
     </li></ul></dd>
     
 
@@ -7068,7 +7155,7 @@ console.log(isTokenEqual('abd', 'abc'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line590">line 590</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line618">line 618</a>
     </li></ul></dd>
     
 
@@ -7295,7 +7382,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxToc.mjs.html">docxToc.mjs</a>, <a href="docxToc.mjs.html#line37">line 37</a>
+        <a href="docxToc.mjs.html">docxToc.mjs</a>, <a href="docxToc.mjs.html#line36">line 36</a>
     </li></ul></dd>
     
 
@@ -7477,7 +7564,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line618">line 618</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line646">line 646</a>
     </li></ul></dd>
     
 
@@ -7804,7 +7891,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line201">line 201</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line198">line 198</a>
     </li></ul></dd>
     
 
@@ -8071,7 +8158,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line351">line 351</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line348">line 348</a>
     </li></ul></dd>
     
 
@@ -8362,7 +8449,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxToc.mjs.html">docxToc.mjs</a>, <a href="docxToc.mjs.html#line238">line 238</a>
+        <a href="docxToc.mjs.html">docxToc.mjs</a>, <a href="docxToc.mjs.html#line228">line 228</a>
     </li></ul></dd>
     
 
@@ -8580,7 +8667,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line176">line 176</a>
+        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line187">line 187</a>
     </li></ul></dd>
     
 
@@ -8770,7 +8857,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line428">line 428</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line456">line 456</a>
     </li></ul></dd>
     
 
@@ -8959,7 +9046,7 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line119">line 119</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line147">line 147</a>
     </li></ul></dd>
     
 
@@ -9286,14 +9373,15 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
 <p>以hapi提供三個端點：GET /api/health(健康檢查與環境狀態)、GET /api/selftest(實跑一次最小轉檔驗證本機Word可用)、POST /api/convert(轉檔主端點，JSON參數同cvMdTo，另可用templateName指定服務端模板或templateBase64夾帶模板；query帶download=1時單一格式直接回傳二進位檔)。</p>
 <p>請求之keepCaption(true或{labels})轉傳cvMdTo使圖名表名與其圖表同頁；請求之toc(true或addDocxToc之設定物件)轉傳cvMdTo以添加目錄，其timeoutMs不採用(Word更新之逾時由服務端決定)；兩者之結果隨回應傳回。</p>
 <p>回應之docx與html以base64置於單一JSON字串，受字串長度上限限制：兩者base64字元數合計超過上限(約401,866,734位元組之檔案)時回500與指出原因之訊息，服務不中止；圖片本身不受此限(docx階段以圖檔路徑引用，不內嵌base64)。請求大小上限opt.maxMb則限制夾帶之資產與模板。GET /api/health之exeFound與exePath為轉檔器是否已備妥於w-html2docx之快取(診斷用)；他行程正下載轉檔器(持有取得鎖)時不等候該下載，立即回應exeFound為false與exeDownloading為true(此時並非缺檔)。</p>
-<p>請求之optMd2html與optHtml2docx只轉交排版類白名單鍵(見utils之keysMd2htmlReq、keysHtml2docxReq)，其餘鍵(如htmlTemp、fpInTemp、timeout、saveRetryCount、saveRetryInterval)一律忽略而不拒收。請求之mdBase64、templateBase64(或template.base64)、assets[i].base64給了而非base64字串(不容許空白與換行)時回400。</p>
-<p>錯誤回應：輸入錯誤回400，訊息只含參數名與說明(不回顯輸入值)；轉檔或環境錯誤回500，除資產缺漏、回傳內容或圖片超過base64上限等不含服務端路徑之訊息外，一律回固定訊息'Failed to convert: an error occurred on the conversion service, please see the service log for details'，詳情以console.error記於服務端。權杖以兩邊之SHA-256摘要經crypto.timingSafeEqual比對。</p></li></ul></dd>
+<p>請求之optMd2html與optHtml2docx只轉交排版類白名單鍵(見utils之keysMd2htmlReq、keysHtml2docxReq)，其餘鍵(如htmlTemp、fpInTemp、timeout、saveRetryCount、saveRetryInterval)一律忽略而不拒收。請求之mdBase64、templateBase64(或template.base64)、assets[i].base64給了而非base64字串(不容許空白與換行)時回400。請求之keepWork、keepTmp一律忽略，工作資料夾是否保留由服務端opt.keepWork決定。</p>
+<p>請求之md只能引用本次作業夾內之圖檔(即assets所給者)、data:與錨點(超連結不受限)：以絕對路徑、UNC、跳出作業夾之相對路徑、網址(含協定相對)或file:引用圖片，或含其他可載入之引用(srcset、影音、svg之href、background、style之url()等指向data:以外者)，回400固定訊息'invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)'，不讀該檔、不連線、不啟動Word(cvMdTo之opt.imgFdLimit=true，由w-md2html判定)。</p>
+<p>錯誤回應：輸入錯誤回400，訊息只含參數名與說明(不回顯輸入值)；轉檔或環境錯誤回500，除資產缺漏、回傳內容或圖片超過base64上限等不含服務端路徑之訊息外，一律回固定訊息'Failed to convert: an error occurred on the conversion service, please see the service log for details'(GET /api/selftest之失敗亦同)。詳情只記於服務端日誌：預設只輸出固定詞彙(轉檔階段與錯誤類型)，opt.logDetail為true才附原訊息(含服務端路徑)，給opt.funLog則改交其處理。權杖以兩邊之SHA-256摘要經crypto.timingSafeEqual比對。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="rmApiServer.mjs.html">rmApiServer.mjs</a>, <a href="rmApiServer.mjs.html#line109">line 109</a>
+        <a href="rmApiServer.mjs.html">rmApiServer.mjs</a>, <a href="rmApiServer.mjs.html#line126">line 126</a>
     </li></ul></dd>
     
 
@@ -9344,9 +9432,10 @@ console.log(normReqOpt({ a: 1, b: 2 }, ['b']))
 
 let { server, settings } = await rmApiServer({
     port: 22000,
-    token: '',
+    token: 'my-secret',
 })
-console.log(`listening on ${server.info.uri}`, settings)</code></pre>
+console.log(`listening on ${server.info.uri}`, settings)
+// => listening on http://…:22000 { port: 22000, host: '0.0.0.0', token: '***', … }</code></pre>
 
 
 
@@ -9760,6 +9849,126 @@ console.log(`listening on ${server.info.uri}`, settings)</code></pre>
         </tr>
 
     
+
+        <tr>
+            
+                <td class="name"><code>keepWork</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否保留每次作業之工作資料夾供除錯布林值，非預期之輸入採預設；請求端不能要求保留，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入轉檔失敗時日誌是否附原訊息布林值(含服務端路徑，權杖遮罩)，須恰為true，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入診斷輸出函數(label, safe, detail)，給了則不寫console而改交其處理，safe為{stage,errType,...}之摘要，detail為遮罩權杖後之原訊息，預設null</p></td>
+        </tr>
+
+    
     </tbody>
 </table>
 
@@ -9789,7 +9998,7 @@ console.log(`listening on ${server.info.uri}`, settings)</code></pre>
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve回傳{server,settings,getState,stop}，其中server為hapi實例，getState為取環境狀態之async函數，stop為停止服務之async函數，reject回傳Error(opt無效，訊息見各參數)</p>
+    <p>回傳Promise，resolve回傳{server,settings,getState,stop}，其中server為hapi實例，settings為採用之設定值(token有設定時以'***'呈現，不回傳權杖本身)，getState為取環境狀態之async函數，stop為停止服務之async函數，reject回傳Error(opt無效，訊息見各參數)</p>
 </div>
 
 
@@ -9833,7 +10042,7 @@ console.log(`listening on ${server.info.uri}`, settings)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line161">line 161</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line189">line 189</a>
     </li></ul></dd>
     
 
@@ -9997,7 +10206,7 @@ console.log(`listening on ${server.info.uri}`, settings)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line123">line 123</a>
+        <a href="rmApiClient.mjs.html">rmApiClient.mjs</a>, <a href="rmApiClient.mjs.html#line134">line 134</a>
     </li></ul></dd>
     
 
@@ -10636,7 +10845,7 @@ console.log(`listening on ${server.info.uri}`, settings)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line99">line 99</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line105">line 105</a>
     </li></ul></dd>
     
 
@@ -10807,7 +11016,7 @@ console.log(toErrText(null))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line347">line 347</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line375">line 375</a>
     </li></ul></dd>
     
 
@@ -10975,7 +11184,7 @@ console.log(toSafeName(''))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line545">line 545</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line573">line 573</a>
     </li></ul></dd>
     
 
@@ -11297,7 +11506,7 @@ console.log(toSafeName(''))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line137">line 137</a>
+        <a href="docxKeep.mjs.html">docxKeep.mjs</a>, <a href="docxKeep.mjs.html#line134">line 134</a>
     </li></ul></dd>
     
 
@@ -11457,7 +11666,7 @@ console.log(toSafeName(''))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line449">line 449</a>
+        <a href="utils.mjs.html">utils.mjs</a>, <a href="utils.mjs.html#line477">line 477</a>
     </li></ul></dd>
     
 
@@ -11859,7 +12068,7 @@ console.log(toSafeName(''))
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 11 2026 11:37:48 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 03:38:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

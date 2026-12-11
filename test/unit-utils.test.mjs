@@ -87,6 +87,56 @@ describe('utils', function() {
 
     })
 
+    //cvMdTo、cvMdToDocx之opt.imgFdLimit有效值: true、false、非全空白字串; 其餘(含未給)為無效(未給由呼叫端以預設false處理)
+    describe('isImgFdLimit', function() {
+
+        it('true、false與非全空白字串為有效; 空字串、全空白、數值、null、undefined、陣列、物件為無效', function() {
+            for (let v of [true, false, 'a', ' a ', './d', 'C:/x']) {
+                assert.strict.equal(U.isImgFdLimit(v), true, JSON.stringify(v))
+            }
+            for (let v of ['', '   ', 0, 1, null, undefined, [], ['a'], {}]) {
+                assert.strict.equal(U.isImgFdLimit(v), false, JSON.stringify(v))
+            }
+        })
+
+    })
+
+    //dspec D2: 服務端診斷摘要之階段名(固定詞彙), 依cvMdToDocx、cvMdTo之reject訊息之固定前綴判定, 其餘為other
+    describe('stageOfFail', function() {
+
+        it('各前綴對應md2html、html2docx、keepCaption、toc; 其餘與非字串為other', function() {
+            let cases = [
+                ['Failed to convert md to html: html was not generated or is empty', 'md2html'],
+                ['Failed to convert md to html: ', 'md2html'],
+                ['Failed to convert html to docx: code[1]: error', 'html2docx'],
+                ['docx was not generated: please make sure Microsoft Word is installed', 'html2docx'],
+                ['docx was not generated', 'html2docx'],
+                ['Failed to keep the captions with their figures and tables: x', 'keepCaption'],
+                ['Failed to keep the captions', 'keepCaption'],
+                ['Failed to add the TOC: x', 'toc'],
+                ['Failed to add the TOC: ', 'toc'],
+                //前綴不全相符者(缺尾端之冒號與空白、前面多字、大小寫不同)為other
+                ['Failed to convert md to html:', 'other'],
+                ['Failed to convert html to docx:', 'other'],
+                ['Failed to add the TOC:', 'other'],
+                ['Failed to keep the caption', 'other'],
+                ['x Failed to convert md to html: ', 'other'],
+                ['x docx was not generated', 'other'],
+                ['failed to keep the captions', 'other'],
+                ['', 'other'],
+                ['Error: boom', 'other'],
+                [undefined, 'other'],
+                [null, 'other'],
+                [5, 'other'],
+                [{}, 'other'],
+            ]
+            for (let [msg, stage] of cases) {
+                assert.strict.equal(U.stageOfFail(msg), stage, JSON.stringify(msg))
+            }
+        })
+
+    })
+
     //MD-D2: 服務端請求之optMd2html、optHtml2docx只取排版類白名單鍵(自有屬性), 其餘忽略; 不改動輸入物件
     describe('normMd2htmlReq/normHtml2docxReq', function() {
 
