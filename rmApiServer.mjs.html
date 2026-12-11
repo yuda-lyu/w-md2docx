@@ -58,12 +58,13 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isb64 from 'wsemi/src/isb64.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import getDiag from 'wsemi/src/getDiag.mjs'
 import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import Hapi from '@hapi/hapi'
 import cvMdTo from './cvMdTo.mjs'
-import { toErrText, checkDocxReady, getQueueSize, cleanWorkDir, normTocReq, normKeepReq, normMd2htmlReq, normHtml2docxReq, isTokenEqual } from './utils.mjs'
+import { toErrText, stageOfFail, checkDocxReady, getQueueSize, cleanWorkDir, normTocReq, normKeepReq, normMd2htmlReq, normHtml2docxReq, isTokenEqual } from './utils.mjs'
 
 
 //fdSelf (場景B: 內建模板隨模組所在資料夾, 不依啟動時之相對路徑漂移)
@@ -115,8 +116,18 @@ function isPassMsg(msg) {
 }
 
 
-//msgConvertFailed: 轉檔或環境錯誤之固定訊息(詳情只以 console.error 記於服務端)
+//msgConvertFailed: 轉檔或環境錯誤之固定訊息(詳情只記於服務端日誌, 見opt.logDetail與opt.funLog)
 let msgConvertFailed = 'Failed to convert: an error occurred on the conversion service, please see the service log for details'
+
+
+//msgRefRefused: 請求之md引用工作夾外之資源時之固定訊息(不回顯引用值)
+let msgRefRefused = 'invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)'
+
+
+//isRefRefused: 是否為w-md2html依imgFdLimit拒絕引用之錯誤(轉html與轉docx路徑之訊息相同, 皆經cvMdTo)
+function isRefRefused(msg) {
+    return /^Failed to convert md to html: \d+ resource reference\(s\) are not allowed by opt\.imgFdLimit$/.test(msg)
+}
 
 
 /**
@@ -128,9 +139,11 @@ let msgConvertFailed = 'Failed to convert: an error occurred on the conversion s
  *
  * 回應之docx與html以base64置於單一JSON字串，受字串長度上限限制：兩者base64字元數合計超過上限(約401,866,734位元組之檔案)時回500與指出原因之訊息，服務不中止；圖片本身不受此限(docx階段以圖檔路徑引用，不內嵌base64)。請求大小上限opt.maxMb則限制夾帶之資產與模板。GET /api/health之exeFound與exePath為轉檔器是否已備妥於w-html2docx之快取(診斷用)；他行程正下載轉檔器(持有取得鎖)時不等候該下載，立即回應exeFound為false與exeDownloading為true(此時並非缺檔)。
  *
- * 請求之optMd2html與optHtml2docx只轉交排版類白名單鍵(見utils之keysMd2htmlReq、keysHtml2docxReq)，其餘鍵(如htmlTemp、fpInTemp、timeout、saveRetryCount、saveRetryInterval)一律忽略而不拒收。請求之mdBase64、templateBase64(或template.base64)、assets[i].base64給了而非base64字串(不容許空白與換行)時回400。
+ * 請求之optMd2html與optHtml2docx只轉交排版類白名單鍵(見utils之keysMd2htmlReq、keysHtml2docxReq)，其餘鍵(如htmlTemp、fpInTemp、timeout、saveRetryCount、saveRetryInterval)一律忽略而不拒收。請求之mdBase64、templateBase64(或template.base64)、assets[i].base64給了而非base64字串(不容許空白與換行)時回400。請求之keepWork、keepTmp一律忽略，工作資料夾是否保留由服務端opt.keepWork決定。
  *
- * 錯誤回應：輸入錯誤回400，訊息只含參數名與說明(不回顯輸入值)；轉檔或環境錯誤回500，除資產缺漏、回傳內容或圖片超過base64上限等不含服務端路徑之訊息外，一律回固定訊息'Failed to convert: an error occurred on the conversion service, please see the service log for details'，詳情以console.error記於服務端。權杖以兩邊之SHA-256摘要經crypto.timingSafeEqual比對。
+ * 請求之md只能引用本次作業夾內之圖檔(即assets所給者)、data:與錨點(超連結不受限)：以絕對路徑、UNC、跳出作業夾之相對路徑、網址(含協定相對)或file:引用圖片，或含其他可載入之引用(srcset、影音、svg之href、background、style之url()等指向data:以外者)，回400固定訊息'invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)'，不讀該檔、不連線、不啟動Word(cvMdTo之opt.imgFdLimit=true，由w-md2html判定)。
+ *
+ * 錯誤回應：輸入錯誤回400，訊息只含參數名與說明(不回顯輸入值)；轉檔或環境錯誤回500，除資產缺漏、回傳內容或圖片超過base64上限等不含服務端路徑之訊息外，一律回固定訊息'Failed to convert: an error occurred on the conversion service, please see the service log for details'(GET /api/selftest之失敗亦同)。詳情只記於服務端日誌：預設只輸出固定詞彙(轉檔階段與錯誤類型)，opt.logDetail為true才附原訊息(含服務端路徑)，給opt.funLog則改交其處理。權杖以兩邊之SHA-256摘要經crypto.timingSafeEqual比對。
  *
  * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件時reject Error('invalid opt: must be a readable object')，預設{}
  * @param {Integer} [opt.port=22000] 輸入服務埠號0至65535之整數(數字字串亦可)，給0則由系統自動配置(實際埠號見回傳之server.info.port)，給了而無效時reject Error('invalid opt.port: must be an integer from 0 to 65535')，預設22000
@@ -141,16 +154,20 @@ let msgConvertFailed = 'Failed to convert: an error occurred on the conversion s
  * @param {String} [opt.dirWork=''] 輸入工作資料夾位置字串，未給或空字串則用系統暫存夾下之w-md2docx，給了而無效(非字串、全空白、含NUL)時reject Error('invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)')且不建立任何資料夾，預設''
  * @param {String} [opt.templateDef='temp.docx'] 輸入預設模板檔名字串，非預期之輸入採預設，預設'temp.docx'
  * @param {Boolean} [opt.autoStart=true] 輸入是否立即啟動服務布林值，非預期之輸入採預設，預設true
- * @returns {Promise} 回傳Promise，resolve回傳{server,settings,getState,stop}，其中server為hapi實例，getState為取環境狀態之async函數，stop為停止服務之async函數，reject回傳Error(opt無效，訊息見各參數)
+ * @param {Boolean} [opt.keepWork=false] 輸入是否保留每次作業之工作資料夾供除錯布林值，非預期之輸入採預設；請求端不能要求保留，預設false
+ * @param {Boolean} [opt.logDetail=false] 輸入轉檔失敗時日誌是否附原訊息布林值(含服務端路徑，權杖遮罩)，須恰為true，預設false
+ * @param {Function} [opt.funLog=null] 輸入診斷輸出函數(label, safe, detail)，給了則不寫console而改交其處理，safe為{stage,errType,...}之摘要，detail為遮罩權杖後之原訊息，預設null
+ * @returns {Promise} 回傳Promise，resolve回傳{server,settings,getState,stop}，其中server為hapi實例，settings為採用之設定值(token有設定時以'***'呈現，不回傳權杖本身)，getState為取環境狀態之async函數，stop為停止服務之async函數，reject回傳Error(opt無效，訊息見各參數)
  * @example
  *
  * import rmApiServer from 'w-md2docx/src/rmApiServer.mjs'
  *
  * let { server, settings } = await rmApiServer({
  *     port: 22000,
- *     token: '',
+ *     token: 'my-secret',
  * })
  * console.log(`listening on ${server.info.uri}`, settings)
+ * // => listening on http://…:22000 { port: 22000, host: '0.0.0.0', token: '***', … }
  *
  */
 async function rmApiServer(opt = {}) {
@@ -191,6 +208,16 @@ async function rmApiServer(opt = {}) {
 
     //autoStart
     let autoStart = rd('autoStart', true, (v) => isbol(v), 'a boolean')
+
+    //keepWork (除錯用, 保留工作資料夾; 只由服務端決定, 請求之keepWork、keepTmp一律忽略)
+    let keepWork = rd('keepWork', false, (v) => isbol(v), 'a boolean')
+
+    //diag: 診斷輸出(dspec D2), 預設只記固定詞彙, opt.logDetail為true或給opt.funLog才有原文(遮罩權杖)
+    let diag = getDiag(opt, { secrets: token === '' ? [] : [token], safeKeys: ['stage'] })
+    let logFail = (label, err) => {
+        let msg = toErrText(err)
+        diag(`[w-md2docx rmApiServer] ${label}`, { stage: stageOfFail(msg), ...diag.brief(err) }, () => msg, 'error')
+    }
 
     //isTemplateName: 是否為可用之 docx 模板檔名, 列出(listTemplates)與指定(templateName)共用此規則
     //note: 排除 Word 開檔期間於同資料夾建立之擁有者檔(~$ 開頭), 如以 temp.docx 為模板轉檔時之 ~$mp.docx, 其非模板且轉檔結束即刪除
@@ -295,8 +322,7 @@ async function rmApiServer(opt = {}) {
     let convertCore = async (inp) => {
         let rTemp = pickTemplate(inp)
         try {
-            let keepTmp = get(inp, 'keepTmp', false)
-            let keepWork = get(inp, 'keepWork', false)
+            //imgFdLimit: true, 請求之md只能引用本次作業夾內之圖檔(即assets所給者)、data:與錨點, 否則不讀檔、不連線、不啟動Word即reject
             let r = await cvMdTo({
                 md: get(inp, 'md', ''),
                 mdBase64: get(inp, 'mdBase64', ''),
@@ -307,7 +333,8 @@ async function rmApiServer(opt = {}) {
                 fpInTemp: rTemp.fpInTemp,
                 optMd2html: normMd2htmlReq(get(inp, 'optMd2html')), //只轉交排版類白名單鍵
                 optHtml2docx: normHtml2docxReq(get(inp, 'optHtml2docx')), //只轉交排版類白名單鍵
-                keepWork: (keepTmp === true || keepTmp === 'true' || keepWork === true || keepWork === 'true'),
+                keepWork,
+                imgFdLimit: true,
                 keepCaption: normKeepReq(get(inp, 'keepCaption', false)), //圖名表名與其圖表同頁
                 toc: normTocReq(get(inp, 'toc', false)), //添加目錄(請求端之 timeoutMs 不採用)
             })
@@ -413,10 +440,11 @@ async function rmApiServer(opt = {}) {
                     }
                 }
                 catch (err) {
+                    logFail('failed to run the self test', err)
                     let st = await getState()
                     return h.response({
                         success: false,
-                        error: toErrText(err),
+                        error: msgConvertFailed,
                         ms: Date.now() - msStart,
                         env: st,
                     }).code(500)
@@ -478,13 +506,16 @@ async function rmApiServer(opt = {}) {
                 }
                 catch (err) {
                     let msg = toErrText(err)
+                    if (isRefRefused(msg)) {
+                        return h.response({ success: false, error: msgRefRefused }).code(400)
+                    }
                     if (isInputError(msg)) {
                         return h.response({ success: false, error: msg }).code(400)
                     }
                     if (isPassMsg(msg)) {
                         return h.response({ success: false, error: msg }).code(500)
                     }
-                    console.error('[w-md2docx rmApiServer] failed to convert:', msg) //詳情只記於服務端, 不回傳請求端
+                    logFail('failed to convert', err) //詳情只記於服務端, 不回傳請求端
                     return h.response({ success: false, error: msgConvertFailed }).code(500)
                 }
 
@@ -514,7 +545,7 @@ async function rmApiServer(opt = {}) {
         server,
         getState,
         stop,
-        settings: { port, host, token, maxMb, maxBytes, dirTemplates, dirWork, templateDef, nClean },
+        settings: { port, host, token: token === '' ? '' : '***', maxMb, maxBytes, dirTemplates, dirWork, templateDef, nClean }, //權杖不外傳(呼叫端常把settings寫入日誌)
     }
 
 }
@@ -535,7 +566,7 @@ export default rmApiServer
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 11 2026 11:37:48 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 03:38:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
