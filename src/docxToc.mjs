@@ -4,8 +4,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { unesc, esc, escRe, textOf, tElem, pPrOf, scanParas, createEdits, writeDocx } from './docxXml.mjs'
 import { labelsDef, normLabels, hasObj, findCaptions, warnCapsLike, addKeepLines, addKeepNext, planKeepNext } from './docxKeep.mjs'
 
@@ -61,14 +60,9 @@ function normTocOpt(opt = {}) {
         frontHeadings = [...tocDef.frontHeadings]
     }
 
-    //maxLevels
-    let maxLevels = get(opt, 'maxLevels', null)
-    if (ispint(maxLevels)) {
-        maxLevels = Math.min(cint(maxLevels), 9)
-    }
-    else {
-        maxLevels = tocDef.maxLevels
-    }
+    //maxLevels (正整數, 數字字串亦可; 非預期之輸入如0、小數、'0x10'、Infinity採預設; 超過9者取9)
+    //note: 不用 use 'count'(上限 4294967295), 使安全整數範圍內之正整數皆夾到 9, 同修前(ispint)
+    let maxLevels = Math.min(getOptReader('w-md2docx normTocOpt', opt).int('maxLevels', tocDef.maxLevels, { min: 1 }, 'a positive integer'), 9)
 
     //titleStyle
     let titleStyle = get(opt, 'titleStyle', '')

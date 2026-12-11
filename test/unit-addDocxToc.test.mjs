@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
 import addDocxToc, { psScript, execPs, fromClixml } from '../src/addDocxToc.mjs'
+import * as AT from '../src/addDocxToc.mjs' //新增之具名匯出(readTimeoutMs)以命名空間取得, 使改前之src仍可載入而只紅新案
 import { parts, buildDocx, getSectFinal } from './tools/docxFixture.mjs'
 import { sha, nTmpToc, bodyWord, snapPs1 } from './tools/tocFixture.mjs'
 
@@ -63,6 +64,18 @@ describe('addDocxToc', function() {
         assert.strict.equal(fromClixml(`#< CLIXML\r\nerror: a\r\n${prog}`), 'error: a\r\n')
         let err = '<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">x &lt;y&gt; &amp; 中文_x000D__x000A_</S><S S="Error">z_x000D__x000A_</S></Objs>'
         assert.strict.equal(fromClixml(`code[1]:\n#< CLIXML\r\n${err}`), 'code[1]:\nx <y> & 中文\r\nz\r\n')
+    })
+
+    //MD-D3(MD22): timeoutMs 以 rd.int(use 'timer', min 1)讀取: 1至2147483647之整數(數字字串亦可)照用, 非預期之輸入採預設1800000; opt.debug為true時警告指出鍵與應給之形式(不含值)
+    it('readTimeoutMs: 1至2147483647之整數(數字字串亦可)照用, 非預期之輸入採預設1800000; debug時警告不含值', function() {
+        let kp = [[1, 1], ['5', 5], [' 7 ', 7], [2147483647, 2147483647], [undefined, 1800000], [null, 1800000], [0, 1800000], [-1, 1800000], [1.5, 1800000], [2147483648, 1800000], ['0x10', 1800000], [Infinity, 1800000], ['x', 1800000]]
+        for (let [v, e] of kp) {
+            assert.strict.equal(AT.readTimeoutMs({ timeoutMs: v }), e, JSON.stringify(v))
+        }
+        assert.strict.equal(AT.readTimeoutMs('x'), 1800000) //opt非物件採預設
+        let logs = []
+        assert.strict.equal(AT.readTimeoutMs({ timeoutMs: -987654, debug: true, funLog: (m) => logs.push(m) }), 1800000)
+        assert.strict.deepEqual(logs, ['[w-md2docx addDocxToc] invalid opt.timeoutMs: must be an integer of milliseconds from 1 to 2147483647, using default 1800000'])
     })
 
     it('execPs: 路徑經環境變數原樣帶入(含空白、中文、引號與&^%!;,=\'`$), 執行後環境變數還原, 無.ps1落地', async function() {
@@ -137,7 +150,7 @@ describe('addDocxToc', function() {
     it('輸入檢查: fpDocx非有效字串、不存在、非docx', async function() {
         await assert.rejects(addDocxToc(''), (e) => e === 'fpDocx must be a non-empty string')
         await assert.rejects(addDocxToc(null), (e) => e === 'fpDocx must be a non-empty string')
-        await assert.rejects(addDocxToc('./test/nope.docx'), (e) => /^fpDocx\[.+nope\.docx\] does not exist$/.test(e))
+        await assert.rejects(addDocxToc('./test/nope.docx'), (e) => e === 'fpDocx does not exist') //訊息不回顯路徑
         await assert.rejects(addDocxToc('./test/report.md'), (e) => /^Failed to prepare the TOC: /.test(e))
     })
 

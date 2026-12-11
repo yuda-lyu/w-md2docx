@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process'
 
 //runWithFakeHtml2docx: 以子程序執行 script, 子程序內 'w-html2docx/src/WHtml2docx.mjs' 經模組解析掛鉤換成假函數,
 //  假函數依序: 將收到之設定物件(第 3 參數)之複本推入 globalThis.fakeHtml2docxOpts, 將所收 html 檔之內容推入 globalThis.fakeHtml2docxHtml
+//  將設定之 fpInTemp(模板檔)於呼叫當下之大小推入 globalThis.fakeHtml2docxTempSize(未給或不存在為 -1)
 //  (供 script 檢查傳予 w-html2docx 之設定與中介 html), 再依下列環境變數產出 docx:
 //    FAKE_HTML2DOCX_REJECT: 非空時以該字串 reject(模擬 w-html2docx 之失敗訊息), 不產出 docx
 //    FAKE_HTML2DOCX_SIZE: 正整數時以該位元組數產出稀疏檔(ftruncate, 不實寫), 供測大小上限
@@ -17,6 +18,7 @@ function runWithFakeHtml2docx(script, opt = {}) {
         `export default async function(fpIn, fpOut, opt) {`,
         `    (globalThis.fakeHtml2docxOpts ||= []).push(structuredClone(opt))`,
         `    ;(globalThis.fakeHtml2docxHtml ||= []).push(fs.readFileSync(fpIn, 'utf8'))`,
+        `    ;(globalThis.fakeHtml2docxTempSize ||= []).push(opt && typeof opt.fpInTemp === 'string' && fs.existsSync(opt.fpInTemp) ? fs.statSync(opt.fpInTemp).size : -1)`,
         `    if (process.env.FAKE_HTML2DOCX_REJECT) { return Promise.reject(process.env.FAKE_HTML2DOCX_REJECT) }`,
         `    if (process.env.FAKE_HTML2DOCX_SIZE) { let h = fs.openSync(fpOut, 'w'); fs.ftruncateSync(h, Number(process.env.FAKE_HTML2DOCX_SIZE)); fs.closeSync(h); return 'ok' }`,
         `    fs.copyFileSync(process.env.FAKE_HTML2DOCX_DOCX, fpOut)`,

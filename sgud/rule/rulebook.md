@@ -116,6 +116,39 @@
 - 測試:`test/unit-binEnsure.test.mjs`(不連外網:鎖與多行程案用自建空快取夾與本機 http 鏡像,內容為已取得之轉檔器;子行程 `test/tools/binEnsureChild.mjs` 經 `binEnsure.mjs` 之 `getBin`,即 `before` 實際使用之綁定).此檔不驅動 Word,符合 R-TEST-1.
 - 相依影響(產品面,非本規則所改):wsemi ≥ 1.9.75 起,離線且無鏡像之取得(`checkDocxReady` 即 `GET /api/health` 之 `exeFound`)遇他方正持鎖下載同一檔時會等候(至多一個預算),不再立即回缺檔;2026-11-27 全庫連動跟跑時 `api-rmApiClient` 之 health 4 案因此各逾時 20 秒.已於 R-DIAG-2 處理:health 不等候,改回 `exeDownloading: true`.
 
+### R-SEC-1 服務端請求之 `optMd2html`／`optHtml2docx` 只轉交排版類白名單鍵(2026-12-11,md1069)
+
+- 規則:`rmApiServer` 交予 `cvMdTo` 之兩鍵一律經 `normMd2htmlReq`／`normHtml2docxReq`(`src/utils.mjs`),只取白名單之自有屬性(經 `getOptReader` 之 `rd.read`),未列之鍵忽略、不拒收;非一般物件得 `{}`.白名單常數 `keysMd2htmlReq`／`keysHtml2docxReq` 置於 `src/utils.mjs` 檔頭,每鍵一行理由,不列者另列原因(`htmlTemp`、`imgConvertToBase64`、`funProcFpOut`、`funWalkTokens`、`mergeStyle`;`fpInTemp`、`timeout`、`saveRetryCount`、`saveRetryInterval`).函式庫入口(`cvMdTo`、`cvMdToDocx`)不套白名單(呼叫端為程式碼).新增白名單鍵須寫理由並同步 README〈Security and input checks〉之表.
+- 盤點:Grep `optMd2html|optHtml2docx` `src/rmApiServer.mjs`.
+- 站點全集(2026-12-11):`src/rmApiServer.mjs` 之 `convertCore` 兩處(已套).
+- 判準:服務端交出之兩鍵皆為 norm 函數之結果.
+- 測試:`unit-utils`〈normMd2htmlReq/normHtml2docxReq〉;`api-rmApiServer`〈optMd2html: 白名單鍵(tableBorderColor)生效, htmlTemp與未列之鍵不轉交〉〈optHtml2docx與optMd2html: 只轉交白名單鍵…(子程序以假轉檔器記錄所收設定)〉.
+- 已知限制:白名單鍵之值不另檢(如 `tableBorderColor`、`fontFamilies` 流入樣式),見〈已知限制〉.
+
+### R-SEC-2 opt 與請求之檢查:安全、寫入目標類給了而無效即拒,一般執行參數無效取預設;訊息只含參數名與說明(2026-12-11,md1069)
+
+- 規則(依主控跨套件規格〈輸入參數之檢測機制〉K3、V4、V19、V20):opt 一律經 wsemi `getOptReader` 讀自有屬性;opt 非一般物件時嚴格讀取 reject `invalid opt: must be a readable object`.各鍵:
+  - `rmApiServer`:`port` `rd.strictInt`(`{ use: 'safe', min: 0, max: 65535 }`,0 為系統配發)、`host` `rd.strict`(非全空白字串,trim)、`token` `rd.strict`(`''` 或非全空白字串,trim;`undefined`／`null`／`''` 為不啟用)、`dirWork` `rd.strict`(`chkPath` nonBlank,`''` 為預設)、`maxMb` `rd.num`(`{ use: 'positive', max: 8589934591 }`,上限使換算之位元組數為安全整數;無效取 256);全部於啟動與建夾之前讀.
+  - `rmApiClient`:`url` `rd.strict`(`isHttpUrl`,`''` 為未給)、`port` `rd.strictInt`(`{ use: 'port' }`)、環境變數 `WMD2DOCX_PORT`(經 `getEnvValue`;空字串為未設,非空而無效即拋 `invalid WMD2DOCX_PORT: …`;給 `url` 時不讀)、`host`／`token`(與其環境變數)全空白視為未給且 trim、`timeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`)、`retries` `rd.int`(`{ use: 'count' }`),重試以 `pmRetry`(等待 `[0, 3000, 8000, 15000][n] || 15000`,逾時不重試).
+  - `cvMdTo`:`mdBase64` `rd.strict`(`isb64`)、`dirWork` 同服務端;工作夾 `job_<genID(16)>`.
+  - 請求之 base64(`mdBase64`、`templateBase64`／`template.base64`、`assets[i].base64`)以 `isb64` 判定,無效為 400;`templateBase64`／`template.base64`、`assets[i].base64` 可帶 `data:…;base64,` 前綴(先去前綴再判),`mdBase64` 不可(經 `cvMdTo` 嚴格判定,帶前綴即 400);`assets` 先全部檢查(路徑經 `isPathInside`)再寫檔.
+  - `src/utils.mjs`:`retryBusy` 之 `tries` `rd.int`(`{ min: 1 }`)／`delayMs` `rd.num`(`{ gt: 0, max: 2147483647 }`)(`pmRetry`,只重試 EBUSY、EPERM)、`cleanWorkDir` 之 `msAge` `rd.strictNum`(決定刪除時機);`docxToc.mjs` 之 `maxLevels` `rd.int`(`{ min: 1 }`)後仍以 9 截斷(安全整數範圍內大於 9 者皆為 9,維持既有行為);`addDocxToc.mjs` 之 `timeoutMs` 經 `readTimeoutMs`(`rd.int`,`{ use: 'timer', min: 1 }`).`tries`、`maxLevels` 不用 `use: 'count'`:其上限 4294967295 會使更大之正整數改採預設,與修前(`ispint`)不同.
+- 盤點:Grep `ispint|ispnum|isp0int|\bcint\(|\bcdbl\(` `src/`(應為 0);Grep `get\(opt,` `src/`(2026-12-11 餘 `cvMdToDocx.mjs` 6 處、`docxToc.mjs` 6 處、`docxKeep.mjs` 1 處,為範圍外之同類站點,未改).
+- 測試:`api-rmApiServer`〈opt之token、host、port、dirWork給了而無效即reject…〉〈token未給/null/空字串不啟用認證…〉〈mdBase64、templateBase64、assets[i].base64非base64時回400…〉;`api-rmApiClient`〈服務位置、權杖、逾時與重試之opt(以fetch替身, 不連網)〉;`unit-cvMdTo`、`unit-utils`(retryBusy、cleanWorkDir、resolveAssetPaths、writeAssets)、`unit-docxToc`(maxLevels)、`unit-addDocxToc`.
+
+### R-SEC-3 錯誤不外洩、不回顯(2026-12-11,md1069)
+
+- 規則:①服務端轉檔失敗回 500 時,除 `isPassMsg` 所列(缺資產之相對名、回傳超過 base64 上限、圖片過大無法內嵌)外一律回固定訊息 `msgConvertFailed`,原訊息以 `console.error` 記於服務端;400 以 `isInputError`(`^(md is empty|invalid )`)判定.②本機檔不存在之訊息不帶路徑(`fpInMd does not exist`、`fpInTemp does not exist`、`fpDocx does not exist`).③用戶端之服務網址於訊息與重試提示一律為 `maskDiagUrl` 之結果,fetch 錯誤文字經 `maskDiagText`(服務網址為帶標籤之秘密、權杖為秘密).④資產路徑與 base64 之訊息只帶索引(`assets[i]`),不帶值.
+- 盤點:Grep `reject\(|throw new Error\(` `src/`,逐處判訊息是否含路徑、網址、權杖或請求之值.
+- 刻意例外:`rmApiClient` 缺資產訊息列 md 內之相對名、`transErrAsset` 之相對名(呼叫端自己之輸入,供其修正);`GET /api/selftest` 之 `error`、`env` 本輪未改(同類站點,見〈已知限制〉).
+- 測試:`api-rmApiServer`〈轉檔器失敗: 回500與固定訊息…〉〈輸入錯誤回400…訊息不回顯輸入值〉;`api-rmApiClient`〈url含帳密: reject訊息與重試提示皆遮罩網址…〉;`unit-cvMdToDocx`〈輸入檢查(不需Word)〉;`unit-addDocxToc`〈輸入檢查〉;`unit-utils`(resolveAssetPaths、writeAssets).
+
+### R-SEC-4 權杖以等長摘要定時比對(2026-12-11,md1069)
+
+- 規則:`isTokenEqual(a, b)`(`src/utils.mjs`):任一非字串回 false;兩邊各取 SHA-256 摘要以 `crypto.timingSafeEqual` 比對,不以 `===`／`!==` 比對權杖.
+- 盤點:Grep `token` `src/rmApiServer.mjs`,比對處只有 `isTokenEqual`.
+- 測試:`unit-utils`〈isTokenEqual〉;`api-rmApiServer`〈權杖比對: 等長錯值、前綴、大小寫不同皆401…〉.
+
 ## 二、改動範圍 → 測試檔對照
 
 | 改動 | 必跑 |
@@ -127,6 +160,7 @@
 | `src/templates/*`(模板)、`src/rmApiServer.mjs` 之 `templateDef` | `unit-docxToc`、`unit-cvMdToDocx`(真 Word,R-TPL-1)、`api-rmApiServer`、`api-rmApiClient`,以及凡以模板為 fixture 者(`test/tools/docxFixture.mjs`、圖高/行格線案) |
 | `src/docxKeep.mjs`、`docxXml.mjs` | `unit-docxKeep`、`unit-cvMdToDocx` |
 | `src/rmApiServer.mjs`、`rmApiClient.mjs` | `api-rmApiServer`、`api-rmApiClient` |
+| `src/utils.mjs` 之白名單常數、`normMd2htmlReq`／`normHtml2docxReq`、`isTokenEqual`(R-SEC-1、R-SEC-4) | `unit-utils`、`api-rmApiServer`,並同步 README〈Security and input checks〉之表 |
 | 升 w-md2html / w-html2docx | 全套 `npm test`(真 Word,經 `quiet-run --lock`) |
 | `src/utils.mjs` 之 `checkDocxReady`、`src/rmApiServer.mjs` 之 `getState`、`test/tools/foreignBinLock.mjs`(R-DIAG-2) | `unit-utils`〈checkDocxReady〉、`api-rmApiServer`、`unit-binEnsure`(同用 `mkForeignLock`)、`api-rmApiClient`(health) |
 | 升 wsemi、`test/tools/binEnsure.mjs`、`binEnsureChild.mjs`、任一測試檔之 `ensureHtmlToDocxBin` 接線(R-TEST-2) | `unit-binEnsure`、`unit-utils`、`unit-cvMdToDocx`;收尾清空 `node_modules/w-html2docx/bin-cache`(先確認無目錄連結)後平行全套,以 fetch 計數或事件確認只下載 1 次 |
@@ -134,7 +168,7 @@
 
 ## 三、破壞性變更紀錄
 
-見 `README.md`〈Breaking changes〉(前輪:中介 html 不自足、內嵌圖之格式與尺寸、缺圖一律 reject 與 `allowMissingAssets` 移除、解析不到之圖 reject、`cvMdTo` 回傳自足 html、`checkDocxReady` 改 async 與 `getFpExe` 移除、硬上限之明確錯誤;md96:`toc.titleStyle` 預設改為中性之 `報告目錄標題`、原模板移除並改附中性 `temp.docx`,見 R-TPL-1).
+見 `README.md`〈Breaking changes〉(前輪:中介 html 不自足、內嵌圖之格式與尺寸、缺圖一律 reject 與 `allowMissingAssets` 移除、解析不到之圖 reject、`cvMdTo` 回傳自足 html、`checkDocxReady` 改 async 與 `getFpExe` 移除、硬上限之明確錯誤;md96:`toc.titleStyle` 預設改為中性之 `報告目錄標題`、原模板移除並改附中性 `temp.docx`,見 R-TPL-1;md1069:README 第 10~16 項,服務端與用戶端給了而無效之 opt 改拒、請求白名單、base64 嚴格、訊息不含值與 500 固定訊息、暫存檔與工作夾命名,見 R-SEC-1~4).
 
 ## 四、已知限制(不修,留待另案)
 
@@ -145,4 +179,10 @@
 - 不帶 `pHYs` 且小於版心之 PNG 依 96 dpi 顯示(每像素 0.75 點),過去為 1 點(待主控裁示是否需補償,見報告).
 - w-html2docx 內建模板(未給 `fpInTemp`)含頁首頁尾,其上 `toc: true` 於真 Word 以 `Failed to add the TOC: TOC check failed (1): the cover section should have no footer` reject(2026-11-07 以 w-html2docx 1.0.48 實測,git HEAD 之 src 亦同,與 `titleStyle` 無關);`docxToc.mjs` 之 prep 層(無 Word)對內建模板可處理,故差在 Word 更新後封面節繼承頁尾.範圍外,未修,待主控裁示是否另案.
 - 跨行程同時驅動 Word(兩個 node 行程各自呼叫 `cvMdToDocx`/`addDocxToc`,或其他程式同時以 COM 驅動 Word)不受本套件之佇列保護:`runExclusive` 只排同一行程;w-html2docx 之轉檔器(`srcPython/htmlToDocx.py` 之 `wc.Dispatch`)連上執行中之 Word 並於轉畢 `Quit`,使對方之文件被關、轉換失敗(md407 實測,1.0.50 與 1.0.51 相同).建議 w-html2docx 改 `DispatchEx`(每次獨立實例),待主控裁示是否立案;本套件 README 僅寫「conversions and TOC updates share one queue」,未述明限於同一行程.
+- (md1069)服務端白名單鍵之值不另檢(`tableBorderColor`、`fontFamilies`、`fontSizeUnit` 等字串流入樣式;`imgRatio*` 由 w-html2docx 判定),請求端可改變排版但不能引用本機或網路資源之鍵已排除;值之檢查待主控裁示是否另案.
+- (md1069)`GET /api/selftest` 之 `error`(`toErrText(err)`)與 `env` 照舊回傳,為 R-SEC-3 之同類站點,本輪未改;請求之 `keepWork`／`keepTmp` 可使服務端保留工作夾(占用磁碟),本輪未改.
+- (md1069 外審 F2,既有)請求之 `md` 以絕對路徑(`C:\…`、`/…`)或 UNC(`\\host\share\…`)引用圖片時,服務端照讀並以 base64 內嵌回傳(w-md2html 對絕對路徑照用,`imgConvertToBase64` 時讀檔並轉 PNG,故限可解碼之圖檔;UNC 另引發對外之 SMB 連線);用戶端之資產掃描亦只略過磁碟機與 `/` 起首者.修前相同,本輪未改;是否於服務端限制 md 內之圖片路徑待主控裁示.
+- (md1069)Node 之 `fetch` 拒絕含帳密之網址(`TypeError: Request cannot be constructed from a URL that includes credentials`,2026-12-11 實測),`rmApiClient` 之 `url` 含帳密時必定失敗且被當作連線層失敗而重試(訊息已遮罩);是否於讀 opt 時即拒待裁示.
+- (md1069)`src/` 仍有 `get(opt, …)` 之讀法:`cvMdToDocx.mjs`(`fpOutHtml`、`optMd2html`、`optHtml2docx`、`fpInTemp`、`keepCaption`、`toc`)、`docxToc.mjs` 之 `normTocOpt`(maxLevels 以外之鍵)、`docxKeep.mjs` 之 `labels`;不在本輪盤查之 A 類,未改.
+- (md1069)`docxXml.mjs` 之 `escRe`(盤查 MD29:改用 lodash-es `escapeRegExp`)本輪未做:lodash-es 不在 `package.json` 之 dependencies,依任務書不改相依,已回報主控.
 - `test/tools/figurePages.vbs`(測試資產:以 Word 量圖與圖名之頁碼,`test/tools/imgFixture.mjs` 以 cscript 執行)仍是獨立 .vbs;因 `package.json` 無 `files` 且無 `.npmignore`,`test/` 隨 npm 包發布,該檔因而仍在發布內容中.R-AV-1 只處理 `src/` 驅動 Word 之腳本,此檔待主控裁示(改為 `execPs` 之 PowerShell 腳本,或自發布內容排除 `test/`).

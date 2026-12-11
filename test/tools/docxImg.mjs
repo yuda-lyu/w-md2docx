@@ -62,9 +62,9 @@ function imgSrcs(html) {
 }
 
 
-//nTmpHtmlOfThisProcess: 系統暫存夾內本行程(mocha worker)產生之中介html數(檔名前綴 wmd2docx_<pid>_), 不計並行之他測試檔所產者
+//nTmpHtmlOfThisProcess: 系統暫存夾內本行程(mocha worker)產生之中介html數(檔名前綴 wmd2docx_<pid>., 由wsemi genTmpFilePath產生), 不計並行之他測試檔所產者
 function nTmpHtmlOfThisProcess() {
-    return fs.readdirSync(os.tmpdir()).filter((v) => v.startsWith(`wmd2docx_${process.pid}_`)).length
+    return fs.readdirSync(os.tmpdir()).filter((v) => v.startsWith(`wmd2docx_${process.pid}.`)).length
 }
 
 

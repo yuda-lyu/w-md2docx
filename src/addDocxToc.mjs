@@ -1,11 +1,9 @@
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
-import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
 import { prepDocxToc, checkDocxToc } from './docxToc.mjs'
@@ -144,6 +142,12 @@ async function runWord(fpIn, fpOut, timeout) {
 }
 
 
+//readTimeoutMs: 讀 opt.timeoutMs(執行參數: 1至2147483647之整數, 數字字串亦可; 非預期之輸入與非一般物件之 opt 採預設1800000, opt.debug 為 true 時警告)
+function readTimeoutMs(opt) {
+    return getOptReader('w-md2docx addDocxToc', opt).int('timeoutMs', 1800000, { use: 'timer', min: 1 }, 'an integer of milliseconds from 1 to 2147483647')
+}
+
+
 /**
  * 於docx添加章節目錄、圖目錄、表目錄並重編頁碼
  *
@@ -157,7 +161,7 @@ async function runWord(fpIn, fpOut, timeout) {
  *
  * 文件無標題段落時不處理並於回傳之skip說明原因；前提不符或核對不符時reject，原檔不變。docx須整份讀入記憶體，單檔上限為2 GiB-1位元組(fs.readFileSync)，超過時於讀檔前以指出原因之訊息reject，原檔不變。
  *
- * @param {String} fpDocx 輸入docx檔位置字串，處理成功時就地覆寫
+ * @param {String} fpDocx 輸入docx檔位置字串，處理成功時就地覆寫，不存在時reject 'fpDocx does not exist'(訊息不帶路徑)
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Object} [opt.labels={fig:'圖',tab:'表'}] 輸入圖名、表名之標籤(段首「圖N」「表N」，編號後須接空白)，須為不含空白與引號之非空字串且兩者不同，英文報告可給{fig:'Figure',tab:'Table'}
  * @param {Object} [opt.titles={toc:'目錄',fig:'圖目錄',tab:'表目錄'}] 輸入三目錄之標題
@@ -169,7 +173,7 @@ async function runWord(fpIn, fpOut, timeout) {
  * @param {Boolean} [opt.keepLines=true] 輸入是否將目錄來源段落(列入目錄之標題、圖名、表名)設為段落內不分頁，使目錄之頁碼即該段落所在之頁(多行之表名跨頁時，首行留在前頁而表格在次頁，表目錄之頁碼會指向前頁)
  * @param {Boolean} [opt.keepWithObject=true] 輸入是否使圖名、表名與其圖、表同頁(與keepCaption同一規則，見docxKeep.mjs之planKeepNext)：與下段之表格或圖片、或上段之圖片同頁，上下皆有圖表時依同類圖名表名之多數位置，平手時圖名取上段、表名取下段(圖在頁底而圖名被擠到次頁時，圖目錄之頁碼會指向次頁)
  * @param {Boolean} [opt.replaceTocStyles=true] 輸入是否以本套件之目錄項目樣式(第1層粗體、下層縮排並懸掛縮排、點線引導頁碼，字型沿用正文第1個標題)取代模板既有之toc N與table of figures樣式，false時沿用模板既有者、僅補建缺少者
- * @param {Integer} [opt.timeoutMs=1800000] 輸入Word更新之逾時毫秒數，預設1800000(30分鐘)
+ * @param {Integer} [opt.timeoutMs=1800000] 輸入Word更新之逾時毫秒數，1至2147483647之整數(數字字串亦可)，非預期之輸入(0、負數、小數、'0x10'、超過上限等)採預設，預設1800000(30分鐘)
  * @returns {Promise} 回傳Promise，resolve回傳{skip,cover,levels,front,lists,toc,fig,tab,pagesFirst,pages,warns,ms}(toc、fig、tab為各目錄之項目數，lists為實際插入之目錄，pagesFirst為目錄第1項之頁碼)，無標題時僅回傳{skip,ms}；reject回傳錯誤訊息字串
  * @example
  *
@@ -192,7 +196,7 @@ async function addDocxToc(fpDocx, opt = {}) {
     }
     fpDocx = path.resolve(fpDocx)
     if (!fsIsFile(fpDocx)) {
-        return Promise.reject(`fpDocx[${fpDocx}] does not exist`)
+        return Promise.reject('fpDocx does not exist') //不回顯路徑(dspec V20)
     }
 
     //opt
@@ -200,12 +204,8 @@ async function addDocxToc(fpDocx, opt = {}) {
         opt = {}
     }
 
-    //timeoutMs
-    let timeoutMs = get(opt, 'timeoutMs', null)
-    if (!ispint(timeoutMs)) {
-        timeoutMs = 1800000
-    }
-    timeoutMs = cint(timeoutMs)
+    //timeoutMs (執行參數: 1至2147483647之整數, 數字字串亦可; 非預期之輸入採預設)
+    let timeoutMs = readTimeoutMs(opt)
 
     //準備內容(前提不符即拋錯, 原檔不變)
     let prep = null
@@ -222,9 +222,8 @@ async function addDocxToc(fpDocx, opt = {}) {
     }
 
     //Word 更新欄位(與轉檔共用佇列), 核對全部相符才覆寫原檔
-    let tag = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-    let fpTmpIn = path.join(os.tmpdir(), `wmd2docx_toc_${tag}_in.docx`)
-    let fpTmpOut = path.join(os.tmpdir(), `wmd2docx_toc_${tag}_out.docx`)
+    let fpTmpIn = genTmpFilePath('docx', { prefix: 'wmd2docx_toc_in_' }) //系統暫存夾, 前綴+pid+亂數(wsemi genTmpFilePath)
+    let fpTmpOut = genTmpFilePath('docx', { prefix: 'wmd2docx_toc_out_' })
     try {
         fs.writeFileSync(fpTmpIn, prep.u8)
         let rWord = await runExclusive(() => runWord(fpTmpIn, fpTmpOut, timeoutMs))
@@ -270,5 +269,5 @@ async function addDocxToc(fpDocx, opt = {}) {
 }
 
 
-export { psScript, execPs, fromClixml }
+export { psScript, execPs, fromClixml, readTimeoutMs }
 export default addDocxToc

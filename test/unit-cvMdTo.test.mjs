@@ -108,10 +108,38 @@ describe('cvMdTo', function() {
         })
     })
 
-    it('資產穿越/絕對路徑/空base64: 以asset開頭之訊息reject', async function() {
-        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: '../x.png', base64: 'QUI=' }] }), (e) => e === 'asset.path is outside the working folder: ../x.png')
-        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: 'C:/x.png', base64: 'QUI=' }] }), (e) => e === 'asset.path must be a relative path: C:/x.png')
-        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: 'x.png' }] }), (e) => e === 'asset.base64 is empty: x.png')
+    it('資產穿越/絕對路徑/空base64/非法base64: 以invalid assets[i]開頭之訊息reject(不回顯路徑與內容)', async function() {
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: '../x.png', base64: 'QUI=' }] }), (e) => e === 'invalid assets[0].path: must be inside the working folder')
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: 'C:/x.png', base64: 'QUI=' }] }), (e) => e === 'invalid assets[0].path: must be a relative path')
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: 'x.png' }] }), (e) => e === 'invalid assets[0].base64: must be a non-empty base64 string')
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', assets: [{ path: 'a.png', base64: 'QUI=' }, { path: 'x.png', base64: 'QUI=!' }] }), (e) => e === 'invalid assets[1].base64: must be a non-empty base64 string')
+    })
+
+    it('mdBase64給了而非base64字串(含換行、非法字元、非字串)則reject, 不論md是否另給(MD-D14)', async function() {
+        let msg = 'invalid opt.mdBase64: must be a base64 string'
+        await assert.rejects(cvMdTo({ mdBase64: '#ZZECHO!', out: 'html' }), (e) => e === msg)
+        await assert.rejects(cvMdTo({ mdBase64: 'IyB0\n', out: 'html' }), (e) => e === msg)
+        await assert.rejects(cvMdTo({ mdBase64: 5, out: 'html' }), (e) => e === msg)
+        await assert.rejects(cvMdTo({ md: '# t', mdBase64: '#bad', out: 'html' }), (e) => e === msg)
+        //空字串視為未給(同null/undefined), 由md提供內容
+        let r = await cvMdTo({ md: '# 空b64', mdBase64: '', out: 'html' })
+        assert.strict.equal(toHtml(r).includes('空b64'), true)
+    })
+
+    it('dirWork給了而無效(非字串/全空白/含NUL)則reject且不建資料夾; 空字串用預設(MD-D13)', async function() {
+        let msg = 'invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)'
+        let dirBad = path.resolve(fdTmp, 'bad' + String.fromCharCode(0) + 'dir')
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: 5 }), (e) => e === msg)
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: '   ' }), (e) => e === msg)
+        await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: dirBad }), (e) => e === msg)
+        assert.strict.deepEqual(fs.readdirSync(fdTmp).filter((v) => v.startsWith('job_') || v.startsWith('bad')), [])
+    })
+
+    it('opt給了而非一般物件則reject(V4)', async function() {
+        let msg = 'invalid opt: must be a readable object'
+        for (let v of ['x', 5, []]) {
+            await assert.rejects(cvMdTo(v), (e) => e === msg, JSON.stringify(v))
+        }
     })
 
     it('optMd2html傳遞至w-md2html(imgWidthMax)', async function() {
@@ -129,6 +157,7 @@ describe('cvMdTo', function() {
         await cvMdTo({ md: '# t', out: 'html', dirWork, keepWork: true })
         let jobs = fs.readdirSync(dirWork).filter((v) => v.startsWith('job_'))
         assert.strict.equal(jobs.length, 1)
+        assert.strict.equal(/^job_[0-9A-Za-z]{16}$/.test(jobs[0]), true, jobs[0]) //作業夾名以wsemi genID產生(不含時間戳)
         assert.strict.equal(fs.existsSync(path.resolve(dirWork, jobs[0], 'output.md')), true)
         assert.strict.equal(fs.existsSync(path.resolve(dirWork, jobs[0], 'output.html')), true)
         await cvMdTo({ md: '# t', out: 'html', dirWork })
@@ -197,6 +226,25 @@ describe('cvMdTo', function() {
         assert.strict.deepEqual([res.keepCaption.figs, res.keepCaption.keepNext, res.keepCaption.keepLines, res.keepCaption.changed], [1, 1, 1, true])
     })
 
+    //K3、V11: 執行參數(fpInTemp、optMd2html、optHtml2docx、keepWork)無效時採預設; opt.debug為true時警告指出鍵與應給之形式(不含值); 有效值不警告
+    it('fpInTemp、optMd2html、optHtml2docx、keepWork無效時採預設, debug時警告指出鍵與形式(不含值); 有效值不警告', async function() {
+        let logs = []
+        let funLog = (m) => logs.push(m)
+        let mine = () => logs.filter((m) => m.startsWith('[w-md2docx cvMdTo]'))
+        let r1 = await cvMdTo({ md: '# t', out: 'html', fpInTemp: 'a.docx', optMd2html: {}, optHtml2docx: {}, keepWork: false, debug: true, funLog })
+        assert.strict.equal(typeof r1.html.base64, 'string')
+        assert.strict.deepEqual(mine(), [])
+        let r2 = await cvMdTo({ md: '# t', out: 'html', fpInTemp: 5, optMd2html: 'ZZECHO', optHtml2docx: 'ZZECHO', keepWork: 'ZZECHO', debug: true, funLog })
+        assert.strict.equal(typeof r2.html.base64, 'string')
+        assert.strict.deepEqual(mine(), [
+            '[w-md2docx cvMdTo] invalid opt.fpInTemp: must be a non-empty string, using default the default',
+            '[w-md2docx cvMdTo] invalid opt.optMd2html: must be an object, using default the default',
+            '[w-md2docx cvMdTo] invalid opt.optHtml2docx: must be an object, using default the default',
+            '[w-md2docx cvMdTo] invalid opt.keepWork: must be a boolean, using default the default',
+        ])
+        assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
+    })
+
     it('out=html時keepCaption不適用(無docx), 結果無keepCaption', async function() {
         let r = await cvMdTo({ md: '# t', out: 'html', keepCaption: true })
         assert.strict.equal(r.keepCaption, undefined)
@@ -213,7 +261,7 @@ describe('cvMdTo', function() {
         let srcs = [...h.matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g)].map((m) => m[1])
         assert.strict.equal(srcs.length, 2)
         assert.strict.equal(srcs.every((v) => v.startsWith('data:image/png;base64,')), true, srcs.map((v) => v.slice(0, 40)).join(' | '))
-        assert.strict.equal(/job_\d+_/.test(h), false) //不含工作夾路徑
+        assert.strict.equal(/job_[0-9A-Za-z]/.test(h), false) //不含工作夾路徑
     })
 
 })
@@ -232,7 +280,7 @@ describe('cvMdTo 回傳內容(假轉檔器, 不需Word)', function() {
     let png = (gray) => genTallPng(8, 8, gray).toString('base64')
     let nJob = (dir) => fs.readdirSync(dir).filter((v) => v.startsWith('job_')).length
 
-    //runCvMdTo: 子程序內呼叫 cvMdTo, 回傳 { err, nFake, htmlSeen, docxSize, htmlSize, htmlText, keys }
+    //runCvMdTo: 子程序內呼叫 cvMdTo, 回傳 { err, nFake, fakeOpts, htmlSeen, docxSize, htmlSize, htmlText, keys }(fakeOpts 為假轉檔器所收之設定)
     //  optJs 為傳予 cvMdTo 之設定物件之 JS 運算式文字(大資產於子程序內產生, 不經環境變數傳遞)
     let runCvMdTo = (optJs, fakeOpt, dirWork) => {
         let script = [
@@ -241,7 +289,7 @@ describe('cvMdTo 回傳內容(假轉檔器, 不需Word)', function() {
             `opt.dirWork = process.env.T_WORK`,
             `let r = null, err = null`,
             `await m.default(opt).then((v) => { r = v }).catch((e) => { err = typeof e === 'string' ? e : String(e && e.message) })`,
-            `let o = { err, nFake: (globalThis.fakeHtml2docxOpts || []).length, htmlSeen: globalThis.fakeHtml2docxHtml || [] }`,
+            `let o = { err, nFake: (globalThis.fakeHtml2docxOpts || []).length, fakeOpts: globalThis.fakeHtml2docxOpts || [], htmlSeen: globalThis.fakeHtml2docxHtml || [] }`,
             `if (r) { o.keys = Object.keys(r); o.docxSize = r.docx ? r.docx.size : null; o.htmlSize = r.html ? r.html.size : null; o.htmlText = r.html ? Buffer.from(r.html.base64, 'base64').toString('utf8') : null }`,
             `process.stdout.write('@@RESULT@@' + JSON.stringify(o))`,
         ].join('\n')
@@ -272,7 +320,7 @@ describe('cvMdTo 回傳內容(假轉檔器, 不需Word)', function() {
         let srcs = [...rBoth.htmlText.matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g)].map((m) => m[1])
         assert.strict.equal(srcs.length, 2)
         assert.strict.equal(srcs.every((v) => v.startsWith('data:image/png;base64,')), true, srcs.map((v) => v.slice(0, 40)).join(' | '))
-        assert.strict.equal(/job_\d+_/.test(rBoth.htmlText), false)
+        assert.strict.equal(/job_[0-9A-Za-z]/.test(rBoth.htmlText), false)
         assert.strict.equal(rBoth.htmlText, rHtml.htmlText)
         //Word 階段(假轉檔器所收)之中介 html: 無 data URI, 圖以反斜線絕對路徑引用
         assert.strict.equal(rBoth.htmlSeen.length, 1)
@@ -281,6 +329,20 @@ describe('cvMdTo 回傳內容(假轉檔器, 不需Word)', function() {
         assert.strict.equal(seen.every((v) => /^[A-Za-z]:\\.+pics\\[ab]\.png$/.test(v)), true, seen.join(' | '))
         assert.strict.equal(rBoth.htmlSeen[0].includes('data:image'), false)
         assert.strict.equal(nJob(dirWork), 0) //作業夾已清除
+    })
+
+    //K3: out 未給或非預期('html'、'docx'、'both'以外)時採預設'docx'; fpInTemp(非空字串)與optHtml2docx(物件)有效時轉交轉檔器
+    it('out未給或非預期時採預設docx; fpInTemp與optHtml2docx有效時轉交轉檔器', function() {
+        this.timeout(180000)
+        let dirWork = path.resolve(fdTmp, 'work-out')
+        let fpTpl = path.resolve('./src/templates/temp.docx')
+        let r1 = runCvMdTo(`{ md: '# t' }`, { fpDocx: fpFixture }, dirWork)
+        assert.strict.deepEqual([r1.err, r1.nFake, r1.keys.includes('docx'), r1.keys.includes('html')], [null, 1, true, false])
+        let r2 = runCvMdTo(JSON.stringify({ md: '# t', out: 'x', fpInTemp: fpTpl, optHtml2docx: { imgRatioWidthMax: 0.5 } }), { fpDocx: fpFixture }, dirWork)
+        assert.strict.deepEqual([r2.err, r2.nFake, r2.keys.includes('docx'), r2.keys.includes('html')], [null, 1, true, false])
+        assert.strict.equal(r2.fakeOpts[0].fpInTemp, fpTpl)
+        assert.strict.equal(r2.fakeOpts[0].imgRatioWidthMax, 0.5)
+        assert.strict.equal(nJob(dirWork), 0)
     })
 
     it('out=both: 圖片base64總量超過w-md2html上限時於轉docx前reject(不呼叫轉檔器), 訊息指出原因, 作業夾已清除', function() {

@@ -87,10 +87,13 @@ describe('docxToc', function() {
         it('frontHeadings 僅保留非空字串, 非陣列退回預設; maxLevels 為正整數且上限9', function() {
             assert.strict.deepEqual(normTocOpt({ frontHeadings: ['Summary', 1, ''] }).frontHeadings, ['Summary'])
             assert.strict.deepEqual(normTocOpt({ frontHeadings: 'Abstract' }).frontHeadings, ['摘要', 'ABSTRACT', 'Abstract'])
-            let kp = [[2, 2], ['4', 4], [20, 9], [0, 3], [-1, 3], [2.5, 3], ['x', 3]]
+            let kp = [[1, 1], [2, 2], ['4', 4], [20, 9], [4294967296, 9], [0, 3], [-1, 3], [2.5, 3], ['x', 3], ['0x10', 3], [' 4 ', 4], [Infinity, 3]] //無效值(含十六進位字串)用預設3, 超過上限夾到9(安全整數範圍內之正整數皆夾到9, 同修前)
             for (let [v, e] of kp) {
                 assert.strict.equal(normTocOpt({ maxLevels: v }).maxLevels, e, JSON.stringify(v))
             }
+            let logs = []
+            assert.strict.equal(normTocOpt({ maxLevels: -987654, debug: true, funLog: (m) => logs.push(m) }).maxLevels, 3)
+            assert.strict.deepEqual(logs, ['[w-md2docx normTocOpt] invalid opt.maxLevels: must be a positive integer, using default 3']) //opt.debug為true時警告指出鍵與應給之形式(不含值)
         })
 
         it('titleStyle 指定時記錄titleStyleGiven; headStyles 須為非空字串組成之非空陣列; 布林設定非布林值退回預設', function() {

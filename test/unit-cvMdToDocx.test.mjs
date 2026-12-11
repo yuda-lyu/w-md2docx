@@ -1,4 +1,5 @@
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
 import { pathToFileURL } from 'url'
@@ -63,16 +64,16 @@ describe('cvMdToDocx 輸入檢查(不需Word)', function() {
         await assert.rejects(cvMdToDocx(null, fpOut), (e) => e === 'fpInMd must be a non-empty string')
     })
 
-    it('fpInMd不存在', async function() {
-        await assert.rejects(cvMdToDocx('./test/nope.md', fpOut), (e) => /^fpInMd\[.+nope\.md\] does not exist$/.test(e))
+    it('fpInMd不存在(訊息不回顯路徑)', async function() {
+        await assert.rejects(cvMdToDocx('./test/nope.md', fpOut), (e) => e === 'fpInMd does not exist')
     })
 
     it('fpOutDocx非有效字串', async function() {
         await assert.rejects(cvMdToDocx('./test/report.md', ''), (e) => e === 'fpOutDocx must be a non-empty string')
     })
 
-    it('fpInTemp不存在', async function() {
-        await assert.rejects(cvMdToDocx('./test/report.md', fpOut, { fpInTemp: './test/nope.docx' }), (e) => /^fpInTemp\[.+nope\.docx\] does not exist$/.test(e))
+    it('fpInTemp不存在(訊息不回顯路徑)', async function() {
+        await assert.rejects(cvMdToDocx('./test/report.md', fpOut, { fpInTemp: './test/nope.docx' }), (e) => e === 'fpInTemp does not exist')
     })
 
 })
@@ -472,16 +473,38 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
         let s0 = snapPs1()
         let res = null
         let err = null
-        await addDocxToc(fp)
-            .then((r) => {
-                res = r
-            })
-            .catch((e) => {
-                err = e
-            })
+        //spy: 記錄寫入之檔與覆寫原檔所用之來源, 驗暫存檔之位置與命名(MD26; nTmpToc 以此前綴判定殘留, 前綴不符則上方之殘留檢查失效)
+        let fpsWrite = []
+        let fpsCopy = []
+        let writeOri = fs.writeFileSync
+        let copyOri = fs.promises.copyFile
+        fs.writeFileSync = (f, ...a) => {
+            fpsWrite.push(String(f))
+            return writeOri(f, ...a)
+        }
+        fs.promises.copyFile = (f, ...a) => {
+            fpsCopy.push(String(f))
+            return copyOri(f, ...a)
+        }
+        try {
+            await addDocxToc(fp)
+                .then((r) => {
+                    res = r
+                })
+                .catch((e) => {
+                    err = e
+                })
+        }
+        finally {
+            fs.writeFileSync = writeOri
+            fs.promises.copyFile = copyOri
+        }
         assert.strict.equal(nTmpToc(), n0)
         assert.strict.equal(snapPs1(), s0) //Word 以 PowerShell 腳本驅動, 腳本帶於命令列, 系統暫存夾與套件目錄不得新增 .ps1
+        let isTmpToc = (f, prefix) => path.dirname(path.resolve(f)).toLowerCase() === path.resolve(os.tmpdir()).toLowerCase() && path.basename(f).startsWith(prefix) && f.endsWith('.docx')
+        assert.strict.deepEqual(fpsWrite.map((f) => isTmpToc(f, 'wmd2docx_toc_in_')), [true], fpsWrite.join(' | '))
         if (hasWord()) {
+            assert.strict.deepEqual(fpsCopy.map((f) => isTmpToc(f, 'wmd2docx_toc_out_')), [true], fpsCopy.join(' | '))
             assert.strict.equal(err, null, String(err))
             assert.strict.equal(res.skip, '')
             assert.strict.equal(res.cover, true)
@@ -497,6 +520,27 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
             assert.strict.equal(err.includes(String.fromCharCode(0xFFFD)), false, err) //Word 之原因為系統字碼頁, 以 utf-8 解碼會成亂碼(含 U+FFFD)
             assert.strict.equal(sha(fp), h)
         }
+    })
+
+    //MD-D3(MD22) 接線: opt.timeoutMs 交給 Word 更新; 逾時由 execProcess 結束 powershell.exe, 1 毫秒時腳本尚未啟動 Word
+    it('timeoutMs接線: 1毫秒即以逾時reject, 原檔不變、暫存檔清除、未啟動Word', async function() {
+        this.timeout(60000)
+        let { cover } = parts
+        let fp = path.resolve(fdTmp, 'timeout.docx')
+        fs.writeFileSync(fp, buildDocx(cover() + bodyWord))
+        let h = sha(fp)
+        let n0 = nTmpToc()
+        let before = wordPids()
+        let err = null
+        await addDocxToc(fp, { timeoutMs: 1 })
+            .catch((e) => {
+                err = e
+            })
+        assert.strict.equal(typeof err, 'string')
+        assert.strict.equal(err.startsWith('Word failed to update the fields: timeout[1ms]:'), true, err)
+        assert.strict.equal(sha(fp), h)
+        assert.strict.equal(nTmpToc(), n0)
+        assert.strict.deepEqual(await waitWordGone(before, 3000), [])
     })
 
 })
@@ -707,7 +751,7 @@ describe('cvMdToDocx 轉檔器取得失敗與預設模板查找失敗之訊息(�
             `let m = await import(process.env.T_MOD)`,
             `let err = null`,
             `await m.default(process.env.T_MD, process.env.T_DOCX, { fpInTemp: process.env.T_TEMP }).catch((e) => { err = e })`,
-            `let nHtml = fs.readdirSync(os.tmpdir()).filter((v) => v.startsWith('wmd2docx_' + process.pid + '_')).length`,
+            `let nHtml = fs.readdirSync(os.tmpdir()).filter((v) => v.startsWith('wmd2docx_' + process.pid + '.')).length`,
             `process.stdout.write('@@RESULT@@' + JSON.stringify({ err, nHtml }))`,
             `process.exit(0)`,
         ].join('\n')

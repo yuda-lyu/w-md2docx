@@ -77,6 +77,23 @@
 - **穩定度**:`unit-utils`＋`api-rmApiServer` 連跑 20 次皆 80 passing、0 failing、0 pending(每次約 12.3~12.8 秒);全套 `npm test`(經 `quiet-run --lock-word`)279 passing、1 pending、0 failing.未做:另一種配置(發布包解開之目錄)之全套(本輪只改健康診斷之路徑,未改發布內容).
 - **殘餘**:背景等候仍以 50 毫秒起漸增至 1 秒之間隔輪詢鎖資料夾,至多一個取得預算(預設 660000 毫秒);wsemi 若提供「不等鎖」之查詢可免此輪詢(已記回饋).
 
+## 服務端與用戶端之輸入檢查、白名單與不回顯(2026-12-11,md1069,R-SEC-1~4)
+
+- **修前紅以鏡像根,不動工作檔**:`git archive HEAD src test package.json` 解到 `./tmp/md1069/mirror`,再把新測試複製進去;鏡像無 `node_modules`,讀 `./node_modules/...` 之案(`unit-docxToc` 之 `prepDocxToc` 讀 w-html2docx 之 `tmp.docx`、`unit-utils` 於 describe 讀 manifest)在鏡像內必紅,屬鏡像所致——改自 repo 根以鏡像之測試路徑起 mocha(鏡像測試之相對 import 指向鏡像之 `src`,裸名套件解析到 repo 之 `node_modules`),即得真正之修前紅.修前紅須分列「紅/鏡像所致/行為保持/對舊碼無鑑別力」.
+- **wsemi `getOptReader` 之用法要點**(1.9.112):`rd.strict*` 遇 opt 非一般物件才拋 `invalid opt: must be a readable object`,寬鬆讀取不拋——故要讓「opt 非物件即拒」生效,入口須有嚴格讀取且位於任何副作用(連線、建夾、啟動)之前(`rmApiClient` 之 `url`、`rmApiServer` 之 `port`);`rd.int`/`rd.num` 對數字字串去頭尾空白後取值(`' 4 '` 得 4,`'0x10'` 無效);`use: 'port'` 為 1~65535 且不能以 `min: 0` 放寬,須收 0 者用 `{ use: 'safe', min: 0, max: 65535 }`;`use: 'timer'` 上限 2147483647(超過時 Node 以 1 毫秒觸發).
+- **網址遮罩用 `maskDiagText` 帶標籤之秘密**:`maskDiagUrl(url, { schemes: ['http', 'https'] })` 得 `http://***`;fetch 之錯誤訊息可能夾帶完整請求網址(含帳密),以 `maskDiagText(text, [{ value: url, label: maskedUrl }, token])` 取代,內建之網址帳密樣式與之重疊時仍採標籤(實測 `fetch failed for http://***/api/convert`).只用 `split(url).join(...)` 會漏百分比編碼與 JSON 跳脫形.
+- **Node `fetch` 拒絕含帳密之網址**(`TypeError: Request cannot be constructed from a URL that includes credentials: <完整網址>`,訊息含帳密),故遮罩不可省;此錯誤被當成連線層失敗而重試(已知限制).
+- **`isb64('')` 為 true、不收空白與換行**:非空須另判(`isestr`);MIME 76 字元換行之 base64 會被拒(破壞性變更 12).
+- **`pmRetry` 之 `delayMs(n)` 與 `onRetry(r, n, ms)` 之 n 為已嘗試次數(由 1 起算)**,與舊迴圈之 `i`(第 i 次重試)同值,故 `[0, 3000, 8000, 15000][n]` 與提示 `(n/retries)` 不變;HTTP 回應為 fulfilled,`shouldRetry` 只看 rejected 且非逾時.
+- **以 `rd.read` 取 `keepCaption`／`toc`**:兩鍵為「true 或設定物件」之複合型,`rd` 之 check 只回 true/false 不便表達,改 `rd.read` 取原值後自行判定(未給為 undefined → 不處理).
+- **`use: 'count'` 有上限 4294967295**:把 `ispint` 換成 `rd.int(…, { use: 'count', min: 1 })` 時,大於 4294967295 之正整數由「照用」變成「採預設」(`maxLevels: 4294967296` 由 9 變 3、`retryBusy` 之 `tries` 同理),屬未裁示之行為變更;只要「正整數」者寫 `{ min: 1 }`(預設 use 為 safe,安全整數範圍內皆收).換 `use` 前先比對舊判定函數之範圍.
+- **寬鬆讀取之標籤與說明不是等價變異**:`rd.int`/`rd.num`/`rd` 於 `opt.debug === true` 時警告 `[<tag>] invalid opt.<key>: must be <desc>, using default <defDesc>`(每程序每 (tag, key) 一次);改標籤、說明、鍵名之變異只能由「debug 警告之逐字斷言」殺掉,不能記為等價.
+- **mutcheck 跑期間讀 src 會讀到變異版**:mutcheck 就地改寫 src,跑期間要看原碼一律讀 `<out>/orig/`;曾於跑期間讀 `src/addDocxToc.mjs` 而把變異中之 `{ min: 1 }` 當成原碼.
+- **`hapi` 之 `routes.payload.maxBytes` 不收 `Infinity`**:`maxMb: 1e308` 使 `Math.round(maxMb*1024*1024)` 為 `Infinity`,建立服務時拋 `Invalid server options`;故 `maxMb` 上限 8589934591(換算之位元組數 2^53−2^20 仍為安全整數).
+- **測「秘密清單之接線」不可用 `token=…` 形式之字串**:wsemi `maskDiagText` 之內建樣式本即遮 `token=…`、`x-api-token: …`(秘密清單為空亦遮),以之斷言「權杖已遮」時,刪掉 `secrets.push(token)` 之變異照樣存活(mutcheck client M032/M033);改用不帶鍵名之形式(如 `fetch failed (<權杖>)`),並加「權杖未給時同字串原樣保留」之對照.
+- **md1069 之 5 項等價變異(各附出處,日後同類變異可直接援用)**:①用戶端 `msWaits[0]` 改值——`pmRetry` 只以 n≥1 呼叫 `delayMs(n)`(`wsemi/src/pmRetry.mjs` 之 `n++` 在每次嘗試前),第 0 格永不被讀(2 項);②`cvMdTo` 之 `fpInTemp` 預設 `''` 改 `undefined`——下游 `cvMdToDocx` 以 `get(opt, 'fpInTemp', '')` 讀,兩者同映為 `''`;③服務端暫存模板寫檔刪 `flag: 'wx'`——檔名由 `genTmpFilePath` 以 pid＋8 碼 `crypto.randomBytes` 產生,不改 src 無法誘發同名,屬防禦性;④`retryBusy` 之 `get(r, 'reason.code', '')` 預設改 `'x'`——`'x'` 與 `''` 皆非 `EBUSY`/`EPERM`,同走不重試.其餘存活者皆補案殺掉;Word 接線(`addDocxToc` 之 `readTimeoutMs(opt)` 與暫存檔前綴)只有整檔跑 `unit-cvMdToDocx`(真 Word)才殺得到,每項約 3.5 分.
+- **`mdBase64` 不收 `data:` 前綴,`templateBase64`、資產之 base64 收**:前兩者經 `cvMdTo` 之 `isb64` 直接判原字串,後兩者先去前綴;修前 `Buffer.from(<帶前綴字串>, 'base64')` 會把前綴解成雜訊位元組接在 md 前,故前綴從未可用.文件須逐鍵寫,不可三鍵並列一句.
+
 ## 其他
 
 - `package.json` 經 `npm i` 後檔尾多一個換行(原無),版本欄位不變.

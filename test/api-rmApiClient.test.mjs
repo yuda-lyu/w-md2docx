@@ -34,6 +34,234 @@ describe('rmApiClient', function() {
         }
     }
 
+    //withFetchSpy: 暫以記錄用替身取代全域fetch(不連網), impl(u, o)決定回應; 回傳{ value, calls }(calls為各次之網址與設定)
+    //why: 驗證用戶端組出之網址、重試與逾時設定, 不依賴本機某埠是否有服務; finally還原
+    let withFetchSpy = async (impl, fun) => {
+        let fetchOri = globalThis.fetch
+        let calls = []
+        globalThis.fetch = (u, o) => {
+            calls.push({ url: String(u), opt: o })
+            return impl(u, o, calls.length)
+        }
+        try {
+            let value = await fun()
+            return { value, calls }
+        }
+        finally {
+            globalThis.fetch = fetchOri
+        }
+    }
+
+    //withLogSpy: 暫收集console.log之輸出(重試提示), finally還原
+    let withLogSpy = async (fun) => {
+        let logOri = console.log
+        let logs = []
+        console.log = (...a) => {
+            logs.push(a.join(' '))
+        }
+        try {
+            let value = await fun()
+            return { value, logs }
+        }
+        finally {
+            console.log = logOri
+        }
+    }
+
+    //fakeRes: 假服務之成功回應(out=html)
+    let fakeRes = () => new Response(JSON.stringify({ success: true, ms: 1, nAssets: 1, template: 'default', out: 'html', html: { base64: Buffer.from('<p>h</p>').toString('base64') } }), { status: 200, headers: { 'content-type': 'application/json' } })
+
+    //errFetch: 連線層失敗(同fetch之TypeError)
+    let errFetch = (msg = 'fetch failed') => Promise.reject(new TypeError(msg))
+
+    describe('服務位置、權杖、逾時與重試之opt(以fetch替身, 不連網)', function() {
+
+        let fdTmp = path.resolve(fdTmpRoot, 'opt')
+        let fpOutHtml = path.resolve(fdTmp, 'o.html')
+
+        before(function() {
+            fs.mkdirSync(fdTmp, { recursive: true })
+        })
+
+        //MD-D11(MD20): port與環境變數皆未給時預設22000; 訊息之網址經maskDiagUrl(MD-D15)
+        it('port與環境變數皆未給時預設22000, 連線失敗之訊息網址已遮罩', async function() {
+            let { calls } = await withoutEnv(() => withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: 'nonexistent.invalid', token: 'tk' }), (e) => e === 'Unable to connect to the conversion service http://***: fetch failed')))
+            assert.strict.deepEqual(calls.map((v) => v.url), ['http://nonexistent.invalid:22000/api/health'])
+        })
+
+        //MD-D11(MD20): port給了而無效即拒(不連線); 環境變數WMD2DOCX_PORT非空而無效亦拒, 空字串視為未給
+        it('port或環境變數WMD2DOCX_PORT給了而無效即reject且不連線', async function() {
+            let msgPort = 'invalid opt.port: must be an integer from 1 to 65535'
+            for (let port of ['x', 0, 70000, 1.5, '0x10', Infinity, -1]) {
+                let { calls } = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: '127.0.0.1', port, timeoutMs: 3000 }), (e) => e === msgPort))
+                assert.strict.equal(calls.length, 0, String(port))
+                let r2 = await withFetchSpy(() => errFetch(), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === msgPort))
+                assert.strict.equal(r2.calls.length, 0, String(port))
+            }
+            await withoutEnv(async () => {
+                try {
+                    process.env.WMD2DOCX_PORT = 'x'
+                    let { calls } = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: '127.0.0.1' }), (e) => e === 'invalid WMD2DOCX_PORT: must be an integer from 1 to 65535'))
+                    assert.strict.equal(calls.length, 0)
+                    process.env.WMD2DOCX_PORT = ''
+                    let r3 = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: '127.0.0.1' })))
+                    assert.strict.deepEqual(r3.calls.map((v) => v.url), ['http://127.0.0.1:22000/api/health'])
+                    process.env.WMD2DOCX_PORT = ' 8299 '
+                    let r4 = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: '127.0.0.1' })))
+                    assert.strict.deepEqual(r4.calls.map((v) => v.url), ['http://127.0.0.1:8299/api/health'])
+                }
+                finally {
+                    delete process.env.WMD2DOCX_PORT //withoutEnv只還原原有之值, 原本未設者由此刪除
+                }
+            })
+        })
+
+        //MD-D11(MD20): url須為http(s)網址, 給了而無效即拒; ''視為未給(文件預設值)
+        it('url非http(s)網址即reject且不連線; 空字串視為未給', async function() {
+            for (let u of ['ftp://127.0.0.1', 'x', '   ', 5, 'http://']) {
+                let { calls } = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ url: u }), (e) => e === 'invalid opt.url: must be an http or https URL'))
+                assert.strict.equal(calls.length, 0, String(u))
+            }
+            let { calls } = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ url: '', host: '127.0.0.1', port: 8298 })))
+            assert.strict.deepEqual(calls.map((v) => v.url), ['http://127.0.0.1:8298/api/health'])
+        })
+
+        //MD-D15: 網址含帳密時, 訊息與重試之console.log皆不回顯(maskDiagUrl); MD-D12(MD23): retries之Infinity取預設3, 首次重試等候3秒
+        it('url含帳密: reject訊息與重試提示皆遮罩網址; retries為Infinity時採預設3(提示為1/3)', async function() {
+            this.timeout(20000)
+            let u = 'http://u:ZZSECRET@127.0.0.1:8297'
+            let { value, logs } = await withLogSpy(() => withFetchSpy((x, o, n) => (n === 1 ? errFetch(`fetch failed for ${x}`) : Promise.resolve(fakeRes())), () => cvMdTo({ url: u, fpInMd: './test/report.md', fpOutHtml, retries: Infinity })))
+            assert.strict.equal(value.calls.length, 2)
+            assert.strict.deepEqual(logs, ['connection failed, retrying in 3s (1/3): fetch failed for http://***/api/convert'])
+            let r2 = await withFetchSpy(() => errFetch(`fetch failed for ${u}/api/convert`), () => assert.rejects(cvMdTo({ url: u, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'Unable to connect to the conversion service http://*** (retried 0 times): fetch failed for http://***/api/convert'))
+            assert.strict.equal(r2.calls.length, 1)
+            await withFetchSpy(() => errFetch(`fetch failed for ${u}/api/health`), () => assert.rejects(health({ url: u }), (e) => !String(e).includes('ZZSECRET')))
+        })
+
+        //MD-D12(MD23): 逾時不重試
+        //  以加速計時器(同下〈重試等候〉案)使「誤把逾時當連線失敗而重試」時不實等, 以呼叫次數之斷言現形
+        it('逾時(TimeoutError)不重試, 訊息之網址已遮罩', async function() {
+            let stOri = globalThis.setTimeout
+            let ms = []
+            globalThis.setTimeout = (f, t, ...a) => {
+                ms.push(t)
+                return stOri(f, 0, ...a)
+            }
+            let calls = null
+            try {
+                ({ calls } = await withFetchSpy(() => Promise.reject(new DOMException('timeout', 'TimeoutError')), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8296, fpInMd: './test/report.md', fpOutHtml, retries: 3, timeoutMs: 5000 }), (e) => e === 'Conversion timed out (no response within 5000 ms): http://***')))
+            }
+            finally {
+                globalThis.setTimeout = stOri
+            }
+            assert.strict.equal(calls.length, 1)
+            assert.strict.deepEqual(ms.filter((t) => t >= 1000), [])
+        })
+
+        //MD-D3、MD-D4(MD22): timeoutMs為0、小數、大於計時上限(2147483647)時採預設, 不得使請求立即逾時
+        it('timeoutMs非1至2147483647之整數時採預設, 請求不立即逾時', async function() {
+            for (let timeoutMs of [0, 2147483648, 1.5, 'x', Infinity]) {
+                //否定斷言: 30ms之觀察窗內訊號不得已中止(預設600000ms); 舊寫法以2147483648交AbortSignal.timeout時被降為1ms而立即中止
+                let { value } = await withFetchSpy((x, o) => new Promise((resolve, reject) => {
+                    setTimeout(() => {
+                        if (o.signal.aborted) {
+                            reject(o.signal.reason)
+                        }
+                        else {
+                            resolve(fakeRes())
+                        }
+                    }, 30)
+                }), () => cvMdTo({ host: '127.0.0.1', port: 8295, fpInMd: './test/report.md', fpOutHtml, timeoutMs, retries: 0 }))
+                assert.strict.equal(value.html.fp, fpOutHtml, String(timeoutMs))
+            }
+        })
+
+        //MD-D16: 權杖去除前後空白; 全空白視為無效而改取環境變數WMD2DOCX_TOKEN
+        it('token全空白視為未給而取環境變數; 前後空白去除後送出', async function() {
+            process.env.WMD2DOCX_TOKEN = '  tk-env  '
+            try {
+                let { calls } = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: '127.0.0.1', port: 8294, token: '   ' })))
+                assert.strict.equal(calls[0].opt.headers['x-api-token'], 'tk-env')
+                let r2 = await withFetchSpy(() => errFetch(), () => assert.rejects(health({ host: '127.0.0.1', port: 8294, token: ' tk-opt ' })))
+                assert.strict.equal(r2.calls[0].opt.headers['x-api-token'], 'tk-opt')
+            }
+            finally {
+                delete process.env.WMD2DOCX_TOKEN
+            }
+        })
+
+        //V4: opt非一般物件即拒
+        it('opt非一般物件即reject且不連線', async function() {
+            let { calls } = await withFetchSpy(() => errFetch(), async () => {
+                for (let o of ['x', 5, []]) {
+                    await assert.rejects(health(o), (e) => e === 'invalid opt: must be a readable object')
+                    await assert.rejects(cvMdTo(o), (e) => e === 'invalid opt: must be a readable object')
+                }
+            })
+            assert.strict.equal(calls.length, 0)
+        })
+
+        //MD-D12(MD23): 第n次重試前等候 [0, 3000, 8000, 15000][n](其後皆15000); 連線錯誤無訊息時提示為unknown error; 請求為POST
+        //  以加速計時器(全域setTimeout暫改為0毫秒執行並記錄所求之毫秒)驗等待, finally還原; mocha已於載入時保存自身之計時器
+        it('重試等候依序3、8、15、15秒(提示與計時器皆是), 錯誤無訊息時提示unknown error; 每次皆為POST', async function() {
+            let stOri = globalThis.setTimeout
+            let ms = []
+            globalThis.setTimeout = (f, t, ...a) => {
+                ms.push(t)
+                return stOri(f, 0, ...a)
+            }
+            let r = null
+            try {
+                r = await withLogSpy(() => withFetchSpy((x, o, n) => (n < 4 ? errFetch() : (n === 4 ? Promise.reject('') : Promise.resolve(fakeRes()))), () => cvMdTo({ host: '127.0.0.1', port: 8293, fpInMd: './test/report.md', fpOutHtml, retries: 4 })))
+            }
+            finally {
+                globalThis.setTimeout = stOri
+            }
+            assert.strict.deepEqual(r.logs, [
+                'connection failed, retrying in 3s (1/4): fetch failed',
+                'connection failed, retrying in 8s (2/4): fetch failed',
+                'connection failed, retrying in 15s (3/4): fetch failed',
+                'connection failed, retrying in 15s (4/4): unknown error',
+            ])
+            assert.strict.deepEqual(ms.filter((t) => t >= 1000), [3000, 8000, 15000, 15000])
+            assert.strict.deepEqual(r.value.calls.map((v) => v.opt.method), ['POST', 'POST', 'POST', 'POST', 'POST'])
+            assert.strict.equal(r.value.value.html.fp, fpOutHtml)
+        })
+
+        //MD-D15、診斷輸出與遮罩P2: 權杖列入秘密清單, 連線錯誤之原因若含權杖亦遮罩; MD-D3: timeoutMs未給時cvMdTo預設600000
+        //note: 權杖不以 token=… 之形式出現(wsemi maskDiagText 之內建樣式本即遮 token=…, 權杖未列入秘密清單亦遮, 測不出秘密清單之接線)
+        it('連線錯誤之原因含權杖時遮罩(cvMdTo與health); cvMdTo之timeoutMs未給時預設600000', async function() {
+            let tk = 'tkZZSECRET42'
+            await withFetchSpy(() => errFetch(`fetch failed (${tk})`), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8292, token: tk, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'Unable to connect to the conversion service http://*** (retried 0 times): fetch failed (***)'))
+            await withFetchSpy(() => errFetch(`fetch failed (${tk})`), () => assert.rejects(health({ host: '127.0.0.1', port: 8292, token: tk }), (e) => e === 'Unable to connect to the conversion service http://***: fetch failed (***)'))
+            //權杖未給(或全空白)時不列入秘密清單, 其他字串原樣保留
+            await withFetchSpy(() => errFetch(`fetch failed (${tk})`), () => assert.rejects(health({ host: '127.0.0.1', port: 8292, token: '  ' }), (e) => e === `Unable to connect to the conversion service http://***: fetch failed (${tk})`))
+            await withFetchSpy(() => Promise.reject(new DOMException('timeout', 'TimeoutError')), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8292, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'Conversion timed out (no response within 600000 ms): http://***'))
+        })
+
+        //請求主體: optMd2html、optHtml2docx為物件時才送出(否則不帶該鍵)
+        it('optMd2html、optHtml2docx為物件時才送出, 否則請求不帶該鍵', async function() {
+            let r1 = await withFetchSpy(() => Promise.resolve(fakeRes()), () => cvMdTo({ host: '127.0.0.1', port: 8291, fpInMd: './test/report.md', fpOutHtml, retries: 0, optMd2html: { linkBlank: true }, optHtml2docx: { imgRatioWidthMax: 0.5 } }))
+            let b1 = JSON.parse(r1.calls[0].opt.body)
+            assert.strict.deepEqual([b1.optMd2html, b1.optHtml2docx], [{ linkBlank: true }, { imgRatioWidthMax: 0.5 }])
+            let r2 = await withFetchSpy(() => Promise.resolve(fakeRes()), () => cvMdTo({ host: '127.0.0.1', port: 8291, fpInMd: './test/report.md', fpOutHtml, retries: 0, optMd2html: 'x', optHtml2docx: null }))
+            let b2 = JSON.parse(r2.calls[0].opt.body)
+            assert.strict.deepEqual(['optMd2html' in b2, 'optHtml2docx' in b2], [false, false])
+        })
+
+        //回應缺產物時指出缺哪一項; 寫檔失敗時指出哪一項(訊息不含路徑); health之回應非JSON物件時附HTTP狀態
+        it('服務回應缺產物或寫檔失敗時指出項目; health回應非JSON時reject並附HTTP狀態', async function() {
+            let resNoHtml = () => new Response(JSON.stringify({ success: true, ms: 1, nAssets: 1, template: 'default', out: 'html' }), { status: 200, headers: { 'content-type': 'application/json' } })
+            await withFetchSpy(() => Promise.resolve(resNoHtml()), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8290, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'the service did not return html'))
+            await withFetchSpy(() => Promise.resolve(fakeRes()), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8290, fpInMd: './test/report.md', fpOutHtml: fdTmp, retries: 0 }), (e) => typeof e === 'string' && e.startsWith('Failed to write html: ') && !e.includes(fdTmp)))
+            //base64為'='(解碼為0位元組): 寫出後為空檔, 訊息指出哪一項
+            let resEmptyHtml = () => new Response(JSON.stringify({ success: true, ms: 1, nAssets: 1, template: 'default', out: 'html', html: { base64: '=' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+            await withFetchSpy(() => Promise.resolve(resEmptyHtml()), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8290, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'html is empty after being written'))
+            await withFetchSpy(() => Promise.resolve(new Response('not json', { status: 502 })), () => assert.rejects(health({ host: '127.0.0.1', port: 8290 }), (e) => e === 'Invalid response from the conversion service http://***: HTTP 502'))
+        })
+
+    })
+
     describe('scanAssetPaths(純函數)', function() {
 
         it('涵蓋<img src>與![]() , 去重, 保留原字串', function() {
@@ -157,12 +385,8 @@ describe('rmApiClient', function() {
             assert.strict.equal(r.success, true)
         })
 
-        it('port與環境變數皆未給時預設22000(與rmApiServer預設埠一致)', async function() {
-            await withoutEnv(() => assert.rejects(health({ host: hostInvalid, token, timeoutMs: 3000 }), (e) => String(e).startsWith(`Unable to connect to the conversion service http://${hostInvalid}:22000: `)))
-        })
-
-        it('port非正整數視為未給', async function() {
-            await withoutEnv(() => assert.rejects(health({ host: hostInvalid, port: 'x', token, timeoutMs: 3000 }), (e) => String(e).startsWith(`Unable to connect to the conversion service http://${hostInvalid}:22000: `)))
+        it('port與環境變數皆未給時預設22000(與rmApiServer預設埠一致), 實際連線失敗之訊息網址已遮罩', async function() {
+            await withoutEnv(() => assert.rejects(health({ host: hostInvalid, token, timeoutMs: 3000 }), (e) => String(e).startsWith('Unable to connect to the conversion service http://***: ')))
         })
 
         it('url給予時覆寫host/port', async function() {
@@ -171,7 +395,7 @@ describe('rmApiClient', function() {
         })
 
         it('health 連不上則reject', async function() {
-            await assert.rejects(health({ host: '127.0.0.1', port: 1, token, timeoutMs: 3000 }), (e) => /^Unable to connect to the conversion service http:\/\/127\.0\.0\.1:1: /.test(e))
+            await assert.rejects(health({ host: '127.0.0.1', port: 1, token, timeoutMs: 3000 }), (e) => /^Unable to connect to the conversion service http:\/\/\*\*\*: /.test(e))
         })
 
         it('cvMdTo fpOutHtml: 寫出檔案並回傳大小(自動夾帶md引用之圖)', async function() {
@@ -201,10 +425,11 @@ describe('rmApiClient', function() {
             }
         })
 
+        //MD-D6(V20): 本機檔不存在之訊息不回顯路徑
         it('cvMdTo 輸入檢查', async function() {
             await assert.rejects(cvMdTo({ host, port, token, fpOutHtml }), (e) => e === 'fpInMd must be a non-empty string')
-            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/nope.md', fpOutHtml }), (e) => /^fpInMd\[.+nope\.md\] does not exist$/.test(e))
-            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, fpInTemp: './nope.docx' }), (e) => /^fpInTemp\[.+nope\.docx\] does not exist$/.test(e))
+            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/nope.md', fpOutHtml }), (e) => e === 'fpInMd does not exist')
+            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, fpInTemp: './nope.docx' }), (e) => e === 'fpInTemp does not exist')
         })
 
         it('cvMdTo 資產缺漏於送出前即reject(轉檔端一律拒絕缺圖, 無放行選項)', async function() {
@@ -222,7 +447,7 @@ describe('rmApiClient', function() {
         it('cvMdTo templateName 指定服務端模板(template=server), 不存在則HTTP錯誤不重試', async function() {
             let r = await cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, templateName: 'temp.docx' })
             assert.strict.equal(r.template, 'server')
-            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, templateName: 'nope.docx' }), (e) => e === 'Conversion failed: templateName[nope.docx] does not exist (available templates: temp.docx)')
+            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, templateName: 'nope.docx' }), (e) => e === 'Conversion failed: invalid templateName: must be one of the available templates (temp.docx)')
         })
 
         it('cvMdTo token錯誤', async function() {
@@ -231,13 +456,13 @@ describe('rmApiClient', function() {
 
         it('cvMdTo 連不上: retries=0不重試', async function() {
             let t0 = Date.now()
-            await assert.rejects(cvMdTo({ host: '127.0.0.1', port: 1, token, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => /^Unable to connect to the conversion service http:\/\/127\.0\.0\.1:1 \(retried 0 times\): /.test(e))
+            await assert.rejects(cvMdTo({ host: '127.0.0.1', port: 1, token, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => /^Unable to connect to the conversion service http:\/\/\*\*\* \(retried 0 times\): /.test(e))
             assert.strict.equal(Date.now() - t0 < 3000, true) //無重試等待
         })
 
         it('cvMdTo 逾時: 不重試, 訊息含timeoutMs', async function() {
             //以極短timeout使fetch逾時(轉檔需時>1ms)
-            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, timeoutMs: 1 }), (e) => e === `Conversion timed out (no response within 1 ms): ${url}`)
+            await assert.rejects(cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, timeoutMs: 1 }), (e) => e === 'Conversion timed out (no response within 1 ms): http://***')
         })
 
     })
@@ -276,7 +501,7 @@ describe('rmApiClient', function() {
         it('要求toc而服務端回應未帶toc(服務端版本不支援)時reject且不寫出docx', async function() {
             resp = { success: true, ms: 1, nAssets: 1, template: 'default', out: 'docx', docx: { base64: b64Docx } }
             let fpOut = path.resolve(fdTmp, 'old.docx')
-            await assert.rejects(cvMdTo({ url: urlFake, fpInMd: './test/report.md', fpOutDocx: fpOut, toc: true, retries: 0 }), (e) => e === `The conversion service did not report the TOC result, it may not support toc, please update w-md2docx on the service: ${urlFake}`)
+            await assert.rejects(cvMdTo({ url: urlFake, fpInMd: './test/report.md', fpOutDocx: fpOut, toc: true, retries: 0 }), (e) => e === 'The conversion service did not report the TOC result, it may not support toc, please update w-md2docx on the service: http://***')
             assert.strict.equal(fs.existsSync(fpOut), false)
             assert.strict.equal(bodies[bodies.length - 1].toc, true)
         })
@@ -306,7 +531,7 @@ describe('rmApiClient', function() {
         it('要求keepCaption而服務端回應未帶其結果(服務端版本不支援)時reject且不寫出docx; 同時要求toc而回應只帶toc時亦同', async function() {
             resp = { success: true, ms: 1, nAssets: 1, template: 'default', out: 'docx', docx: { base64: b64Docx } }
             let fpOut = path.resolve(fdTmp, 'oldkeep.docx')
-            let msg = `The conversion service did not report the keepCaption result, it may not support keepCaption, please update w-md2docx on the service: ${urlFake}`
+            let msg = 'The conversion service did not report the keepCaption result, it may not support keepCaption, please update w-md2docx on the service: http://***'
             await assert.rejects(cvMdTo({ url: urlFake, fpInMd: './test/report.md', fpOutDocx: fpOut, keepCaption: true, retries: 0 }), (e) => e === msg)
             assert.strict.equal(fs.existsSync(fpOut), false)
             assert.strict.equal(bodies[bodies.length - 1].keepCaption, true)

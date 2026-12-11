@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import crypto from 'crypto'
 import { constants } from 'buffer'
 import get from 'lodash-es/get.js'
 import isstr from 'wsemi/src/isstr.mjs'
@@ -7,10 +8,11 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import ispnum from 'wsemi/src/ispnum.mjs'
-import cint from 'wsemi/src/cint.mjs'
-import cdbl from 'wsemi/src/cdbl.mjs'
+import isb64 from 'wsemi/src/isb64.mjs'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import pmRetry from 'wsemi/src/pmRetry.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import WHtml2docx from 'w-html2docx/src/WHtml2docx.mjs'
 
@@ -20,13 +22,68 @@ let mimeHtml = 'text/html; charset=utf-8'
 let mimeDocx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 
+//keysMd2htmlReq: 服務端請求之optMd2html可轉交w-md2html之鍵(白名單, 只取排版類; 未列之鍵一律忽略, 不拒收)
+//  linkBlank: 連結是否另開新頁, 只影響<a>之target屬性
+//  tableHorizontalAlignmentCenter: 表格是否水平置中, 只影響樣式
+//  tableBorderColor: 表格邊框顏色, 只影響樣式
+//  fontFamilies: 內文字型優先順序, 只影響樣式
+//  fontSizeUnit、fontSizeScale、fontSizeDef、fontSizeH1~H6、fontSizeP、fontSizeTab、fontSizeCode: 各元素字型大小與單位、倍率, 只影響樣式
+//  textAlignH1~H6: 各層標題對齊, 只影響樣式
+//  imgWidthMax: 圖片最大寬度, 只影響樣式
+//不列入者與其原因:
+//  htmlTemp: 整份html外殼模板字串, 不經清洗即成為交予Word開啟之html, 可引用本機或網路資源, 屬服務端決定
+//  imgConvertToBase64: 回傳之html恆內嵌、轉docx之中介html恆以本機路徑引用, 由服務端決定(見cvMdTo、cvMdToDocx)
+//  funProcFpOut、funWalkTokens、mergeStyle: 函數或內部用鍵, JSON請求無法提供有效值, 亦不應由請求端決定
+let keysMd2htmlReq = [
+    'linkBlank',
+    'tableHorizontalAlignmentCenter',
+    'tableBorderColor',
+    'fontFamilies',
+    'fontSizeUnit',
+    'fontSizeScale',
+    'fontSizeDef',
+    'fontSizeH1',
+    'fontSizeH2',
+    'fontSizeH3',
+    'fontSizeH4',
+    'fontSizeH5',
+    'fontSizeH6',
+    'fontSizeP',
+    'fontSizeTab',
+    'fontSizeCode',
+    'textAlignH1',
+    'textAlignH2',
+    'textAlignH3',
+    'textAlignH4',
+    'textAlignH5',
+    'textAlignH6',
+    'imgWidthMax',
+]
+
+
+//keysHtml2docxReq: 服務端請求之optHtml2docx可轉交w-html2docx之鍵(白名單, 只取排版類; 未列之鍵一律忽略, 不拒收)
+//  fontFamilies: 轉出docx時強制之字型, 只影響排版
+//  imgRatioWidthMax、imgRatioHeightMax: 圖片最大寬高比例, 只影響排版
+//  imgHeightReserveLines: 行格線模板之圖片下方預留格數(給null停用), 只影響排版
+//不列入者與其原因:
+//  fpInTemp: 服務端本機之模板路徑, 模板一律經templateName、templateBase64或template(服務端模板夾或上傳內容)指定
+//  timeout: Word轉檔逾時屬服務端資源控管, 請求端給極短逾時可反覆中斷Word而使經COM啟動之WINWORD殘留
+//  saveRetryCount、saveRetryInterval: 另存重試之次數與間隔屬服務端資源控管, 請求端給極大值可使單件長時間占用Word佇列
+let keysHtml2docxReq = [
+    'fontFamilies',
+    'imgRatioWidthMax',
+    'imgRatioHeightMax',
+    'imgHeightReserveLines',
+]
+
+
 /**
  * 取錯誤訊息文字
  *
- * 底層轉檔器之reject可能為字串或Error物件，統一轉為文字供組合訊息使用。
+ * 底層轉檔器之reject可能為字串或Error物件，統一轉為文字供組合訊息使用；以wsemi之getErrorMessage取得，取不到訊息者(null、undefined、空訊息之Error)回傳空字串。
  *
  * @param {*} err 輸入錯誤資料，可為字串、Error物件或任意資料
- * @returns {String} 回傳錯誤訊息字串
+ * @returns {String} 回傳錯誤訊息字串，取不到時為空字串
  * @example
  *
  * console.log(toErrText('abc'))
@@ -35,38 +92,25 @@ let mimeDocx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.d
  * console.log(toErrText(new Error('abc')))
  * // => 'abc'
  *
+ * console.log(toErrText(null))
+ * // => ''
+ *
  */
 function toErrText(err) {
-    if (isstr(err)) {
-        return err
-    }
-    if (isestr(get(err, 'message'))) {
-        return err.message
-    }
-    let s = ''
-    try {
-        s = JSON.stringify(err) //undefined/function/symbol 會回 undefined 而非字串
-    }
-    catch (e) {
-        s = ''
-    }
-    if (!isstr(s)) {
-        s = String(err)
-    }
-    return s
+    return getErrorMessage(err)
 }
 
 
 /**
  * 重試短暫被鎖定之檔案操作
  *
- * Windows下新建檔案常被防毒或索引器即時掃描而短暫鎖定(EBUSY/EPERM)，遇此類錯誤時延遲後重試以提高穩定性，其餘錯誤直接拋出。
+ * Windows下新建檔案常被防毒或索引器即時掃描而短暫鎖定(EBUSY/EPERM)，遇此類錯誤時延遲後重試以提高穩定性，其餘錯誤直接拋出；重試以wsemi之pmRetry執行。
  *
  * @param {Function} fun 輸入欲執行之函數，可回傳Promise
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Integer} [opt.tries=6] 輸入最多嘗試次數整數，預設6
- * @param {Number} [opt.delayMs=400] 輸入每次重試前延遲毫秒數，預設400
- * @returns {Promise} 回傳Promise，resolve回傳fun之結果，reject回傳錯誤
+ * @param {Integer} [opt.tries=6] 輸入最多嘗試次數正整數(數字字串亦可)，非預期之輸入(0、負數、小數、'0x10'、Infinity等)採預設，預設6
+ * @param {Number} [opt.delayMs=400] 輸入每次重試前延遲毫秒數(大於0至2147483647)，非預期之輸入採預設，預設400
+ * @returns {Promise} 回傳Promise，resolve回傳fun之結果，reject回傳最後一次之錯誤(原物件)；fun非函數時reject字串'fun must be a function'
  * @example
  *
  * let r = await retryBusy(() => fs.promises.readFile('./a.txt', 'utf8'), { tries: 3 })
@@ -79,37 +123,19 @@ async function retryBusy(fun, opt = {}) {
         return Promise.reject('fun must be a function')
     }
 
-    //tries
-    let tries = get(opt, 'tries', null)
-    if (!ispint(tries)) {
-        tries = 6
-    }
-    tries = cint(tries)
+    //tries, delayMs: 執行參數, 無效採預設(K3); tries 不用 use 'count'(上限 4294967295), 安全整數範圍內之正整數皆照用, 同修前(ispint)與 pmRetry 之 maxAttempts
+    let rd = getOptReader('w-md2docx retryBusy', opt)
+    let tries = rd.int('tries', 6, { min: 1 }, 'a positive integer')
+    let delayMs = rd.num('delayMs', 400, { gt: 0, max: 2147483647 }, 'a positive number of milliseconds')
 
-    //delayMs
-    let delayMs = get(opt, 'delayMs', null)
-    if (!ispnum(delayMs)) {
-        delayMs = 400
-    }
-    delayMs = cdbl(delayMs)
-
-    let errLast = null
-    for (let i = 0; i < tries; i++) {
-        try {
-            return await fun()
-        }
-        catch (err) {
-            errLast = err
-            let code = get(err, 'code', '')
-            let busy = (code === 'EBUSY' || code === 'EPERM')
-            if (busy && i < tries - 1) {
-                await new Promise((resolve) => setTimeout(resolve, delayMs))
-                continue
-            }
-            throw err
-        }
-    }
-    throw errLast
+    return pmRetry(() => fun(), {
+        maxAttempts: tries,
+        delayMs,
+        shouldRetry: (r) => {
+            let code = get(r, 'reason.code', '')
+            return r.status === 'rejected' && (code === 'EBUSY' || code === 'EPERM')
+        },
+    })
 }
 
 
@@ -338,41 +364,27 @@ function toSafeName(name) {
 }
 
 
-//checkAssetPath: 單一相對路徑之落點檢查
-//why: 路徑可能來自外部輸入, 須以絕對路徑比對且尾端補分隔字元, 避免同前綴之兄弟資料夾被放行
-function checkAssetPath(dirJob, rp, pOri) {
+//checkAssetPath: 單一相對路徑之落點檢查, name 為訊息用之參數名稱(程式常數)
+//why: 路徑可能來自外部輸入, 以 wsemi isPathInside 判定落於作業夾內(同前綴之兄弟資料夾、作業夾本身皆不放行); 訊息不帶輸入值(dspec V20)
+function checkAssetPath(dirJob, rp, name) {
 
     //拒絕絕對路徑(含磁碟機代號與 UNC)
     if (/^[a-zA-Z]:/.test(rp) || rp.startsWith('/') || rp.startsWith('//')) {
-        throw new Error(`asset.path must be a relative path: ${pOri}`)
+        throw new Error(`invalid ${name}: must be a relative path`)
     }
 
     //落點檢查
     let fp = path.resolve(dirJob, rp)
-    let base = path.resolve(dirJob) + path.sep
-    if (!fp.startsWith(base)) {
-        throw new Error(`asset.path is outside the working folder: ${pOri}`)
+    if (!isPathInside(dirJob, fp)) {
+        throw new Error(`invalid ${name}: must be inside the working folder`)
     }
 
     return fp
 }
 
 
-/**
- * 解析資產之相對路徑並防護路徑穿越
- *
- * md內之圖片路徑可能為URL編碼(中文或空白)，而轉檔器係以md內之原字串組路徑取圖；故原字串與解碼後字串不同時回傳兩者，供呼叫端寫入同一內容確保圖片必能被解析。
- *
- * @param {String} dirJob 輸入工作資料夾位置字串
- * @param {String} p 輸入資產相對路徑字串
- * @returns {Array} 回傳實際寫入之絕對路徑陣列
- * @example
- *
- * console.log(resolveAssetPaths('C:\\job', 'pics/%E5%9C%96.png'))
- * // => [ 'C:\\job\\pics\\%E5%9C%96.png', 'C:\\job\\pics\\圖.png' ]
- *
- */
-function resolveAssetPaths(dirJob, p) {
+//resolveAssetPathsCore: 同 resolveAssetPaths, name 為訊息用之參數名稱(如 'asset.path'、'assets[0].path')
+function resolveAssetPathsCore(dirJob, p, name) {
 
     //raw
     let raw = ''
@@ -380,7 +392,7 @@ function resolveAssetPaths(dirJob, p) {
         raw = p.trim().replace(/\\/g, '/')
     }
     if (raw === '') {
-        throw new Error('asset.path is empty')
+        throw new Error(`invalid ${name}: must be a non-empty string`)
     }
 
     //解碼; 非法 percent 序列則視為未編碼
@@ -393,14 +405,37 @@ function resolveAssetPaths(dirJob, p) {
     }
 
     let rps = (raw === dec) ? [raw] : [raw, dec]
-    return rps.map((rp) => checkAssetPath(dirJob, rp, p))
+    return rps.map((rp) => checkAssetPath(dirJob, rp, name))
+}
+
+
+/**
+ * 解析資產之相對路徑並防護路徑穿越
+ *
+ * md內之圖片路徑可能為URL編碼(中文或空白)，而轉檔器係以md內之原字串組路徑取圖；故原字串與解碼後字串不同時回傳兩者，供呼叫端寫入同一內容確保圖片必能被解析。
+ *
+ * 無效時拋出Error，訊息不帶輸入值：非字串或空字串為'invalid asset.path: must be a non-empty string'，絕對路徑(磁碟機代號、根、UNC)為'invalid asset.path: must be a relative path'，落於工作資料夾外(含編碼之穿越、同前綴之兄弟資料夾)為'invalid asset.path: must be inside the working folder'。
+ *
+ * @param {String} dirJob 輸入工作資料夾位置字串
+ * @param {String} p 輸入資產相對路徑字串
+ * @returns {Array} 回傳實際寫入之絕對路徑陣列
+ * @example
+ *
+ * console.log(resolveAssetPaths('C:\\job', 'pics/%E5%9C%96.png'))
+ * // => [ 'C:\\job\\pics\\%E5%9C%96.png', 'C:\\job\\pics\\圖.png' ]
+ *
+ */
+function resolveAssetPaths(dirJob, p) {
+    return resolveAssetPathsCore(dirJob, p, 'asset.path')
 }
 
 
 /**
  * 將夾帶之資產(圖片等)還原至工作資料夾
  *
- * 使md內之相對路徑得以解析；base64容許data URI形式。
+ * 使md內之相對路徑得以解析；base64容許data URI形式。全部資產之路徑與內容檢查通過後才開始寫檔(任一無效即不寫任何檔)。
+ *
+ * 無效時拋出Error，訊息帶資產之索引而不帶輸入值：路徑同resolveAssetPaths(參數名稱為'assets[i].path')；base64(或contentBase64)非字串、去除data URI前綴後為空、或非合法base64字串(wsemi之isb64，不容許空白與換行)時為'invalid assets[i].base64: must be a non-empty base64 string'。
  *
  * @param {String} dirJob 輸入工作資料夾位置字串
  * @param {Array} assets 輸入資產陣列，格式[{path,base64}]，亦接受contentBase64欄位
@@ -412,40 +447,44 @@ function resolveAssetPaths(dirJob, p) {
  *
  */
 function writeAssets(dirJob, assets) {
-    let n = 0
     if (!isarr(assets)) {
-        return n
+        return 0
     }
-    for (let v of assets) {
-        let p = get(v, 'path', '')
-        let fps = resolveAssetPaths(dirJob, p)
+
+    //先檢查全部資產, 通過後才寫檔
+    let items = assets.map((v, i) => {
+        let fps = resolveAssetPathsCore(dirJob, get(v, 'path', ''), `assets[${i}].path`)
         let b64 = get(v, 'base64', '')
         if (!isestr(b64)) {
             b64 = get(v, 'contentBase64', '')
         }
-        if (!isestr(b64)) {
-            throw new Error(`asset.base64 is empty: ${p}`)
+        if (isestr(b64)) {
+            b64 = b64.replace(/^data:[^;]+;base64,/, '') //容許 data URI 形式
         }
-        b64 = b64.replace(/^data:[^;]+;base64,/, '') //容許 data URI 形式
-        let buf = Buffer.from(b64, 'base64')
+        if (!isestr(b64) || !isb64(b64)) {
+            throw new Error(`invalid assets[${i}].base64: must be a non-empty base64 string`)
+        }
+        return { fps, buf: Buffer.from(b64, 'base64') }
+    })
+
+    for (let { fps, buf } of items) {
         for (let fp of fps) {
             fs.mkdirSync(path.dirname(fp), { recursive: true })
             fs.writeFileSync(fp, buf)
         }
-        n++
     }
-    return n
+    return items.length
 }
 
 
 /**
  * 清除工作資料夾內逾時未刪之作業夾(前綴job_)
  *
- * 工作資料夾不存在時自動建立。
+ * 工作資料夾不存在時自動建立。msAge決定刪除時機，給了而無效時拋錯而不刪除(dspec K3例外之鍵)。
  *
  * @param {String} dirWork 輸入工作資料夾位置字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Number} [opt.msAge=21600000] 輸入視為逾時之毫秒數，預設6小時(21600000)
+ * @param {Number} [opt.msAge=21600000] 輸入視為逾時之毫秒數正數(數字字串亦可)，給了而非正數(0、負數、Infinity、'0x10'、非數字等)時同步拋出Error('invalid opt.msAge: must be a positive number of milliseconds')，opt給了而非一般物件時拋出Error('invalid opt: must be a readable object')，預設6小時(21600000)
  * @returns {Integer} 回傳刪除之作業夾數整數
  * @example
  *
@@ -455,17 +494,14 @@ function writeAssets(dirJob, assets) {
  */
 function cleanWorkDir(dirWork, opt = {}) {
 
+    //msAge: 決定刪除時機, 給了而無效即拋錯(K3例外), 先於任何檔案操作讀取
+    let rd = getOptReader('w-md2docx cleanWorkDir', opt)
+    let msAge = rd.strictNum('msAge', 6 * 3600 * 1000, { use: 'positive' }, 'a positive number of milliseconds')
+
     //check
     if (!isestr(dirWork)) {
         return 0
     }
-
-    //msAge
-    let msAge = get(opt, 'msAge', null)
-    if (!ispnum(msAge)) {
-        msAge = 6 * 3600 * 1000
-    }
-    msAge = cdbl(msAge)
 
     if (!fsIsFolder(dirWork)) {
         fs.mkdirSync(dirWork, { recursive: true })
@@ -602,6 +638,87 @@ function normKeepReq(keepCaption) {
 }
 
 
+//pickReqKeys: 自一般物件 v 取 keys 所列之自有屬性成新物件(以 wsemi getOptReader 之 rd.read 讀取: 只讀自有屬性、每鍵一次, 讀取拋錯與值為 undefined 者略過, null 保留); 非一般物件回 {}; 不改動 v
+function pickReqKeys(v, keys) {
+    let o = {}
+    let rd = getOptReader('w-md2docx request', v)
+    if (rd.opt !== 'object') {
+        return o
+    }
+    for (let k of keys) {
+        let x = rd.read(k)
+        if (x === undefined) {
+            continue
+        }
+        o[k] = x
+    }
+    return o
+}
+
+
+/**
+ * 整理服務端請求之optMd2html
+ *
+ * 只取排版類白名單鍵(見檔頭keysMd2htmlReq與各鍵理由)之自有屬性成新物件，其餘鍵(htmlTemp、imgConvertToBase64、函數類與未列之鍵)一律忽略而不拒收；非一般物件回傳{}；不改動輸入。
+ *
+ * @param {*} v 輸入請求之optMd2html
+ * @returns {Object} 回傳只含白名單鍵之設定物件
+ * @example
+ *
+ * console.log(normMd2htmlReq({ tableBorderColor: '#333', htmlTemp: '<html>…' }))
+ * // => { tableBorderColor: '#333' }
+ *
+ */
+function normMd2htmlReq(v) {
+    return pickReqKeys(v, keysMd2htmlReq)
+}
+
+
+/**
+ * 整理服務端請求之optHtml2docx
+ *
+ * 只取排版類白名單鍵(見檔頭keysHtml2docxReq與各鍵理由)之自有屬性成新物件，其餘鍵(fpInTemp、timeout、saveRetryCount、saveRetryInterval與未列之鍵)一律忽略而不拒收；非一般物件回傳{}；不改動輸入。
+ *
+ * @param {*} v 輸入請求之optHtml2docx
+ * @returns {Object} 回傳只含白名單鍵之設定物件
+ * @example
+ *
+ * console.log(normHtml2docxReq({ imgRatioWidthMax: 0.8, timeout: 1 }))
+ * // => { imgRatioWidthMax: 0.8 }
+ *
+ */
+function normHtml2docxReq(v) {
+    return pickReqKeys(v, keysHtml2docxReq)
+}
+
+
+/**
+ * 以固定時間比對兩個權杖字串
+ *
+ * 兩邊各取SHA-256摘要(等長)後以crypto.timingSafeEqual比對，比對時間不隨相同之前綴長度或權杖長度而變；任一方非字串回傳false。
+ *
+ * @param {String} a 輸入權杖字串
+ * @param {String} b 輸入權杖字串
+ * @returns {Boolean} 回傳是否相同布林值
+ * @example
+ *
+ * console.log(isTokenEqual('abc', 'abc'))
+ * // => true
+ *
+ * console.log(isTokenEqual('abd', 'abc'))
+ * // => false
+ *
+ */
+function isTokenEqual(a, b) {
+    if (!isstr(a) || !isstr(b)) {
+        return false
+    }
+    let ha = crypto.createHash('sha256').update(a, 'utf8').digest()
+    let hb = crypto.createHash('sha256').update(b, 'utf8').digest()
+    return crypto.timingSafeEqual(ha, hb)
+}
+
+
 export {
     mimeHtml,
     mimeDocx,
@@ -619,5 +736,10 @@ export {
     transErrAsset,
     normReqOpt,
     normTocReq,
-    normKeepReq
+    normKeepReq,
+    keysMd2htmlReq,
+    keysHtml2docxReq,
+    normMd2htmlReq,
+    normHtml2docxReq,
+    isTokenEqual
 }

@@ -21,6 +21,7 @@ import {
     normTocReq,
     normKeepReq
 } from '../src/utils.mjs'
+import * as U from '../src/utils.mjs' //新增之具名匯出(isTokenEqual、normMd2htmlReq、normHtml2docxReq)以命名空間取得, 使改前之src仍可載入而只紅新案
 import { BIN_ENSURE_TIMEOUT_MS, ensureHtmlToDocxBin } from './tools/binEnsure.mjs'
 import { withForeignBinLock } from './tools/foreignBinLock.mjs'
 
@@ -64,9 +65,59 @@ describe('utils', function() {
             assert.strict.equal(toErrText({ code: 'E1' }), '{"code":"E1"}')
         })
 
-        it('null/undefined轉為文字', function() {
-            assert.strict.equal(toErrText(null), 'null')
-            assert.strict.equal(toErrText(undefined), 'undefined')
+        //MD7: 以getErrorMessage取訊息, 取不到者為'', 使呼叫端之'unknown error'等後備生效
+        it('null/undefined/空訊息之Error回空字串', function() {
+            assert.strict.equal(toErrText(null), '')
+            assert.strict.equal(toErrText(undefined), '')
+            assert.strict.equal(toErrText(new Error('')), '')
+        })
+
+    })
+
+    //MD-D9: 權杖以兩邊之等長摘要經crypto.timingSafeEqual比對
+    describe('isTokenEqual', function() {
+
+        it('相同為true; 等長而內容不同、前綴、大小寫、非字串皆為false', function() {
+            assert.strict.equal(U.isTokenEqual('tk-test', 'tk-test'), true)
+            assert.strict.equal(U.isTokenEqual('中文權杖', '中文權杖'), true)
+            for (let [a, b] of [['tk-tesT', 'tk-test'], ['tk-tes', 'tk-test'], ['tk-test-', 'tk-test'], ['', 'tk-test'], ['TK-TEST', 'tk-test'], [['tk-test'], 'tk-test'], [null, 'tk-test'], [undefined, 'tk-test'], [5, '5']]) {
+                assert.strict.equal(U.isTokenEqual(a, b), false, JSON.stringify([a, b]))
+            }
+        })
+
+    })
+
+    //MD-D2: 服務端請求之optMd2html、optHtml2docx只取排版類白名單鍵(自有屬性), 其餘忽略; 不改動輸入物件
+    describe('normMd2htmlReq/normHtml2docxReq', function() {
+
+        it('optHtml2docx只留fontFamilies、imgRatioWidthMax、imgRatioHeightMax、imgHeightReserveLines(null保留), 其餘忽略', function() {
+            let inp = { timeout: 1, saveRetryCount: 9, saveRetryInterval: 1, fpInTemp: 'C:/x.docx', zz: 1, fontFamilies: ['A'], imgRatioWidthMax: 0.5, imgRatioHeightMax: '0.6', imgHeightReserveLines: null }
+            let cp = JSON.parse(JSON.stringify(inp))
+            assert.strict.deepEqual(U.normHtml2docxReq(inp), { fontFamilies: ['A'], imgRatioWidthMax: 0.5, imgRatioHeightMax: '0.6', imgHeightReserveLines: null })
+            assert.strict.deepEqual(inp, cp) //不改動輸入
+            assert.strict.deepEqual(U.normHtml2docxReq({}), {})
+            assert.strict.deepEqual(U.normHtml2docxReq({ timeout: 1 }), {})
+        })
+
+        it('optMd2html只留排版類鍵, htmlTemp、imgConvertToBase64、funProcFpOut、funWalkTokens、mergeStyle與未列之鍵忽略', function() {
+            let keys = ['linkBlank', 'tableHorizontalAlignmentCenter', 'tableBorderColor', 'fontFamilies', 'fontSizeUnit', 'fontSizeScale', 'fontSizeDef', 'fontSizeH1', 'fontSizeH2', 'fontSizeH3', 'fontSizeH4', 'fontSizeH5', 'fontSizeH6', 'fontSizeP', 'fontSizeTab', 'fontSizeCode', 'textAlignH1', 'textAlignH2', 'textAlignH3', 'textAlignH4', 'textAlignH5', 'textAlignH6', 'imgWidthMax']
+            let inp = { htmlTemp: '<x>', imgConvertToBase64: false, funProcFpOut: 'f', funWalkTokens: 'f', mergeStyle: 'f', zz: 1 }
+            let exp = {}
+            keys.forEach((k, i) => {
+                inp[k] = `v${i}`
+                exp[k] = `v${i}`
+            })
+            assert.strict.deepEqual(U.normMd2htmlReq(inp), exp)
+        })
+
+        it('非一般物件回空物件; 只取自有屬性(原型鏈上之鍵不取)', function() {
+            for (let v of [null, undefined, 'x', 5, true, ['fontFamilies']]) {
+                assert.strict.deepEqual(U.normMd2htmlReq(v), {}, String(v))
+                assert.strict.deepEqual(U.normHtml2docxReq(v), {}, String(v))
+            }
+            let o = Object.create({ fontFamilies: ['P'], imgRatioWidthMax: 0.1 })
+            assert.strict.deepEqual(U.normHtml2docxReq(o), {})
+            assert.strict.deepEqual(U.normMd2htmlReq(JSON.parse('{"__proto__":{"fontSizeH1":"9pt"},"fontSizeH2":"8pt"}')), { fontSizeH2: '8pt' })
         })
 
     })
@@ -130,6 +181,62 @@ describe('utils', function() {
                 throw e
             }, { tries: -1, delayMs: 'x' }), /locked/)
             assert.strict.equal(n, 6)
+        })
+
+        //MD8: 改用pmRetry後tries以rd.int讀取, '0x10'與小數取預設6(舊寫法'0x10'解為16)
+        it('tries為十六進位字串、小數時採預設6; reject為原錯誤物件', async function() {
+            for (let tries of ['0x10', 2.5]) {
+                let n = 0
+                let eLast = null
+                await assert.rejects(retryBusy(async () => {
+                    n++
+                    eLast = new Error('locked')
+                    eLast.code = 'EPERM'
+                    throw eLast
+                }, { tries, delayMs: 1 }), (e) => e === eLast)
+                assert.strict.equal(n, 6, String(tries))
+            }
+        })
+
+        //MD8: tries為正整數(0採預設6); delayMs為大於0至2147483647之數照用(可帶小數、數字字串), 非預期(0、負數、超過上限、非數字)採預設400
+        //  以加速計時器(全域setTimeout暫改為0毫秒執行並記錄所求之毫秒)驗等待, finally還原; mocha已於載入時保存自身之計時器
+        it('tries為0採預設6; delayMs大於0至2147483647照用, 非預期採預設400(以加速計時器記錄等待之毫秒)', async function() {
+            let run = async (opt) => {
+                let stOri = globalThis.setTimeout
+                let ms = []
+                let n = 0
+                globalThis.setTimeout = (f, t, ...a) => {
+                    ms.push(t)
+                    return stOri(f, 0, ...a)
+                }
+                try {
+                    await assert.rejects(retryBusy(async () => {
+                        n++
+                        let e = new Error('locked')
+                        e.code = 'EBUSY'
+                        throw e
+                    }, opt), /locked/)
+                }
+                finally {
+                    globalThis.setTimeout = stOri
+                }
+                return { n, ms }
+            }
+            assert.strict.deepEqual(await run({ tries: 0, delayMs: 1 }), { n: 6, ms: [1, 1, 1, 1, 1] })
+            //tries最小為1(只試一次、不等待)
+            assert.strict.deepEqual(await run({ tries: 1, delayMs: 1 }), { n: 1, ms: [] })
+            let kp = [[1, 1], [0.5, 0.5], ['7', 7], [2147483647, 2147483647], [undefined, 400], [0, 400], [-1, 400], [2147483648, 400], ['x', 400], [Infinity, 400]]
+            for (let [delayMs, e] of kp) {
+                assert.strict.deepEqual(await run({ tries: 2, delayMs }), { n: 2, ms: [e] }, JSON.stringify(delayMs))
+            }
+            //K3、V11: opt.debug為true時警告指出鍵、應給之形式與所用預設(不含值)
+            let logs = []
+            await run({ tries: 'ZZECHO', delayMs: 'ZZECHO', debug: true, funLog: (m) => logs.push(m) })
+            assert.strict.deepEqual(logs.filter((m) => m.startsWith('[w-md2docx retryBusy]')), [
+                '[w-md2docx retryBusy] invalid opt.tries: must be a positive integer, using default 6',
+                '[w-md2docx retryBusy] invalid opt.delayMs: must be a positive number of milliseconds, using default 400',
+            ])
+            assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
         })
 
     })
@@ -517,26 +624,32 @@ describe('utils', function() {
             assert.strict.deepEqual(rs, [path.resolve(fdTmp, 'pics/100%.png')])
         })
 
+        //訊息依dspec V19「invalid <name>: must be <desc>」, 且依V20不回顯輸入值
+        let msgEmpty = /^Error: invalid asset\.path: must be a non-empty string$/
+        let msgRel = /^Error: invalid asset\.path: must be a relative path$/
+        let msgIn = /^Error: invalid asset\.path: must be inside the working folder$/
+
         it('空路徑/非字串拋錯', function() {
-            assert.throws(() => resolveAssetPaths(fdTmp, ''), /^Error: asset\.path is empty$/)
-            assert.throws(() => resolveAssetPaths(fdTmp, null), /^Error: asset\.path is empty$/)
+            assert.throws(() => resolveAssetPaths(fdTmp, ''), msgEmpty)
+            assert.throws(() => resolveAssetPaths(fdTmp, null), msgEmpty)
+            assert.throws(() => resolveAssetPaths(fdTmp, 5), msgEmpty)
         })
 
-        it('絕對路徑(磁碟機/根/UNC)拋錯', function() {
-            assert.throws(() => resolveAssetPaths(fdTmp, 'C:/x.png'), /^Error: asset\.path must be a relative path: C:\/x\.png$/)
-            assert.throws(() => resolveAssetPaths(fdTmp, '/x.png'), /must be a relative path/)
-            assert.throws(() => resolveAssetPaths(fdTmp, '//srv/x.png'), /must be a relative path/)
+        it('絕對路徑(磁碟機/根/UNC)拋錯且訊息不回顯路徑', function() {
+            assert.throws(() => resolveAssetPaths(fdTmp, 'C:/zzEcho.png'), msgRel)
+            assert.throws(() => resolveAssetPaths(fdTmp, '/x.png'), msgRel)
+            assert.throws(() => resolveAssetPaths(fdTmp, '//srv/x.png'), msgRel)
         })
 
-        it('路徑穿越(含編碼形式)拋錯', function() {
-            assert.throws(() => resolveAssetPaths(fdTmp, '../x.png'), /^Error: asset\.path is outside the working folder: \.\.\/x\.png$/)
-            assert.throws(() => resolveAssetPaths(fdTmp, 'a/../../x.png'), /is outside the working folder/)
-            assert.throws(() => resolveAssetPaths(fdTmp, '%2e%2e/x.png'), /is outside the working folder/)
+        it('路徑穿越(含編碼形式)拋錯且訊息不回顯路徑', function() {
+            assert.throws(() => resolveAssetPaths(fdTmp, '../zzEcho.png'), msgIn)
+            assert.throws(() => resolveAssetPaths(fdTmp, 'a/../../x.png'), msgIn)
+            assert.throws(() => resolveAssetPaths(fdTmp, '%2e%2e/x.png'), msgIn)
         })
 
         it('同前綴兄弟資料夾不放行', function() {
             let dirJob = path.resolve(fdTmp, 'job_1')
-            assert.throws(() => resolveAssetPaths(dirJob, '../job_1x/x.png'), /is outside the working folder/)
+            assert.throws(() => resolveAssetPaths(dirJob, '../job_1x/x.png'), msgIn)
         })
 
     })
@@ -562,14 +675,23 @@ describe('utils', function() {
             assert.strict.equal(fs.readFileSync(path.resolve(dirJob, 'c.txt'), 'utf8'), 'EF')
         })
 
-        it('base64為空拋錯', function() {
-            assert.throws(() => writeAssets(fdTmp, [{ path: 'x.png' }]), /^Error: asset\.base64 is empty: x\.png$/)
-            assert.throws(() => writeAssets(fdTmp, [{ path: 'x.png', base64: 123 }]), /asset\.base64 is empty/)
+        it('base64為空/非字串/非法base64拋錯, 訊息帶索引而不回顯路徑與內容', function() {
+            let msg0 = /^Error: invalid assets\[0\]\.base64: must be a non-empty base64 string$/
+            assert.throws(() => writeAssets(fdTmp, [{ path: 'zzEcho.png' }]), msg0)
+            assert.throws(() => writeAssets(fdTmp, [{ path: 'x.png', base64: 123 }]), msg0)
+            assert.throws(() => writeAssets(fdTmp, [{ path: 'x.png', base64: 'QUI=!' }]), msg0) //MD-D14: 非法base64拒收(isb64)
+            assert.throws(() => writeAssets(fdTmp, [{ path: 'x.png', base64: 'data:image/png;base64,' }]), msg0) //data URI去前綴後為空
+            let dirJob = path.resolve(fdTmp, 'job_b64')
+            assert.throws(() => writeAssets(dirJob, [{ path: 'ok.txt', base64: 'QUI=' }, { path: 'y.png', base64: '#bad' }]), /^Error: invalid assets\[1\]\.base64: must be a non-empty base64 string$/)
+            assert.strict.equal(fs.existsSync(path.resolve(dirJob, 'ok.txt')), false) //全部檢查通過才寫檔, 不留半套
         })
 
-        it('路徑穿越拋錯且不寫檔', function() {
-            assert.throws(() => writeAssets(fdTmp, [{ path: '../zt_evil.txt', base64: 'QUI=' }]), /is outside the working folder/)
+        it('路徑穿越拋錯(帶索引)且不寫檔', function() {
+            assert.throws(() => writeAssets(fdTmp, [{ path: '../zt_evil.txt', base64: 'QUI=' }]), /^Error: invalid assets\[0\]\.path: must be inside the working folder$/)
             assert.strict.equal(fs.existsSync(path.resolve(fdTmp, '../zt_evil.txt')), false)
+            assert.throws(() => writeAssets(fdTmp, [{ path: 'a.txt', base64: 'QUI=' }, { path: 'C:/zt_abs.txt', base64: 'QUI=' }]), /^Error: invalid assets\[1\]\.path: must be a relative path$/)
+            assert.throws(() => writeAssets(fdTmp, [{ path: '', base64: 'QUI=' }]), /^Error: invalid assets\[0\]\.path: must be a non-empty string$/)
+            assert.throws(() => writeAssets(fdTmp, [{ base64: 'QUI=' }]), /^Error: invalid assets\[0\]\.path: must be a non-empty string$/) //未給path同空字串
         })
 
     })
@@ -606,7 +728,8 @@ describe('utils', function() {
             assert.strict.equal(fs.existsSync(dOther), true)
         })
 
-        it('msAge非法值採預設6小時', function() {
+        //MD12(K3例外: 決定刪除時機之鍵): msAge給了而無效即拋錯且不刪除; 未給採預設6小時
+        it('msAge給了而非正數即拋錯且不刪除任何作業夾; 未給採預設6小時', function() {
             let d = path.resolve(fdTmp, 'work_def')
             let d5h = path.resolve(d, 'job_5h')
             let d7h = path.resolve(d, 'job_7h')
@@ -616,9 +739,29 @@ describe('utils', function() {
             let t7 = (Date.now() - 7 * 3600 * 1000) / 1000
             fs.utimesSync(d5h, t5, t5)
             fs.utimesSync(d7h, t7, t7)
-            assert.strict.equal(cleanWorkDir(d, { msAge: 'x' }), 1)
+            for (let msAge of ['x', 0, -1, Infinity, 'Infinity', '0x10']) {
+                assert.throws(() => cleanWorkDir(d, { msAge }), (e) => e instanceof Error && e.message === 'invalid opt.msAge: must be a positive number of milliseconds', String(msAge))
+            }
+            assert.strict.equal(fs.existsSync(d7h), true)
+            assert.strict.equal(cleanWorkDir(d), 1)
             assert.strict.equal(fs.existsSync(d5h), true)
             assert.strict.equal(fs.existsSync(d7h), false)
+        })
+
+        //MD12: 預設6小時(21600000毫秒)之界線: 超過3秒者刪除, 未達1分鐘者保留
+        it('msAge未給: 以21600000毫秒為界, 超過者刪除、未達者保留', function() {
+            let d = path.resolve(fdTmp, 'work_edge')
+            let dOver = path.resolve(d, 'job_over')
+            let dUnder = path.resolve(d, 'job_under')
+            fs.mkdirSync(dOver, { recursive: true })
+            fs.mkdirSync(dUnder, { recursive: true })
+            let tOver = (Date.now() - 21600000 - 3000) / 1000
+            let tUnder = (Date.now() - 21600000 + 60000) / 1000
+            fs.utimesSync(dOver, tOver, tOver)
+            fs.utimesSync(dUnder, tUnder, tUnder)
+            assert.strict.equal(cleanWorkDir(d), 1)
+            assert.strict.equal(fs.existsSync(dOver), false)
+            assert.strict.equal(fs.existsSync(dUnder), true)
         })
 
     })

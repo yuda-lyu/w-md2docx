@@ -4,12 +4,15 @@ import get from 'lodash-es/get.js'
 import isstr from 'wsemi/src/isstr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import ispnum from 'wsemi/src/ispnum.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
-import cint from 'wsemi/src/cint.mjs'
-import cdbl from 'wsemi/src/cdbl.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import isHttpUrl from 'wsemi/src/isHttpUrl.mjs'
+import getEnvValue from 'wsemi/src/getEnvValue.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import maskDiagUrl from 'wsemi/src/maskDiagUrl.mjs'
+import maskDiagText from 'wsemi/src/maskDiagText.mjs'
+import pmRetry from 'wsemi/src/pmRetry.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import { toErrText } from './utils.mjs'
 
 
@@ -18,49 +21,89 @@ let hostDef = '127.0.0.1'
 let portDef = 22000
 
 
-//getUrl: 取服務位置
-//優先序: opt.url(完整位址, 含協定與可能之路徑前綴) > opt.host + opt.port(可各自獨立給, 缺者依序取環境變數 WMD2DOCX_HOST / WMD2DOCX_PORT 再取預設值)
-function getUrl(opt) {
+//msWaits: 連線層失敗後第n次重試前之等待毫秒(n由1起算, 超出者取15000)
+let msWaits = [0, 3000, 8000, 15000]
 
-    //url
-    let url = get(opt, 'url', '')
-    if (isestr(url)) {
-        return url.trim().replace(/\/+$/, '')
-    }
 
-    //host
-    let host = get(opt, 'host', '')
-    if (!isestr(host)) {
-        host = get(process, 'env.WMD2DOCX_HOST', '')
-    }
-    if (!isestr(host)) {
-        host = hostDef
-    }
-    host = host.trim()
+//isNonBlank: 非全空白之字串
+let isNonBlank = (v) => isstr(v) && v.trim() !== ''
 
-    //port
-    let port = get(opt, 'port', null)
-    if (!ispint(port)) {
-        port = get(process, 'env.WMD2DOCX_PORT', null)
-    }
-    if (!ispint(port)) {
-        port = portDef
-    }
-    port = cint(port)
 
-    return `http://${host}:${port}`
+//readEnv: 取環境變數(Windows不分大小寫)去除前後空白之值, 未設或非字串為''
+function readEnv(key) {
+    let v = get(getEnvValue(process.env, key), 'value', '')
+    return isstr(v) ? v.trim() : ''
 }
 
 
-//getToken: 取權杖(參數 > 環境變數 WMD2DOCX_TOKEN > 空字串)
-function getToken(token) {
-    if (!isestr(token)) {
-        token = get(process, 'env.WMD2DOCX_TOKEN', '')
+//isTimeoutErr: fetch之逾時或中止
+function isTimeoutErr(err) {
+    let name = get(err, 'name', '')
+    return name === 'TimeoutError' || name === 'AbortError'
+}
+
+
+//readConn: 讀服務位置、權杖與逾時(cvMdTo、health共用), 給了而無效之url、port與環境變數WMD2DOCX_PORT即拋錯(訊息不含傳入之值)
+//優先序: opt.url(完整位址, 含協定與可能之路徑前綴) > opt.host + opt.port(可各自獨立給, 缺者依序取環境變數 WMD2DOCX_HOST / WMD2DOCX_PORT 再取預設值)
+//回傳{ url, token, timeoutMs, maskedUrl, errText }, maskedUrl為供訊息與console.log用之遮罩網址, errText(err)取錯誤訊息並遮罩其中之服務位址與權杖
+function readConn(rd, timeoutDef) {
+
+    //url, ''視為未給
+    let url = rd.strict('url', '', (v) => v === '' || (isstr(v) && isHttpUrl(v.trim())), 'an http or https URL')
+    url = url.trim().replace(/\/+$/, '')
+
+    //port, 給了而無效即拋錯(url給予時亦檢查)
+    let port = rd.strictInt('port', null, { use: 'port' }, 'an integer from 1 to 65535')
+
+    if (url === '') {
+
+        //host, 非全空白字串才採用
+        let host = rd('host', '', isNonBlank)
+        if (host === '') {
+            host = readEnv('WMD2DOCX_HOST')
+        }
+        if (host === '') {
+            host = hostDef
+        }
+        host = host.trim()
+
+        //port, 未給則取環境變數WMD2DOCX_PORT(空字串視為未設, 非空而無效即拋錯)
+        if (port === null) {
+            let pe = readEnv('WMD2DOCX_PORT')
+            if (pe !== '') {
+                if (!iseint(pe, { use: 'port' })) {
+                    throw new Error('invalid WMD2DOCX_PORT: must be an integer from 1 to 65535')
+                }
+                port = Number(pe)
+            }
+        }
+        if (port === null) {
+            port = portDef
+        }
+
+        url = `http://${host}:${port}`
     }
-    if (!isestr(token)) {
-        token = ''
+
+    //token, 去除前後空白; 全空白視為未給而取環境變數WMD2DOCX_TOKEN, 再無則為''
+    let token = rd('token', '', isNonBlank)
+    if (token === '') {
+        token = readEnv('WMD2DOCX_TOKEN')
     }
-    return token
+    token = token.trim()
+
+    //timeoutMs, 1至2147483647之整數(計時器上限), 非預期之值採預設
+    let timeoutMs = rd.int('timeoutMs', timeoutDef, { use: 'timer', min: 1 }, 'an integer of milliseconds from 1 to 2147483647')
+
+    //maskedUrl, errText
+    //why: 網址可含帳密與內部主機位址, 錯誤訊息與重試提示一律以遮罩後之網址呈現(MD-D15); fetch之錯誤訊息可能夾帶完整請求網址, 以已知秘密取代為遮罩網址
+    let maskedUrl = maskDiagUrl(url, { schemes: ['http', 'https'] })
+    let secrets = [{ value: url, label: maskedUrl }]
+    if (token !== '') {
+        secrets.push(token)
+    }
+    let errText = (err) => maskDiagText(toErrText(err), secrets)
+
+    return { url, token, timeoutMs, maskedUrl, errText }
 }
 
 
@@ -180,25 +223,26 @@ function readAssets(md, dirMd) {
  * 將本機Markdown檔送至轉檔服務，取回並寫出Html與(或)Docx
  *
  * 供無Microsoft Word之機器產製docx：讀取本機md與其引用之圖片，送至rmApiServer轉檔後寫回本機。連線層失敗會自動重試；逾時與HTTP錯誤不重試。
+ * opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。
  *
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
- * @param {Integer} [opt.port=22000] 輸入服務埠號整數，未給則取環境變數WMD2DOCX_PORT，再無則用22000，預設22000
- * @param {String} [opt.url=''] 輸入服務完整位址字串(如'https://host/prefix')，給予時覆寫host與port，預設''
+ * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
+ * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數(可為數字字串)，給了而無效即reject'invalid opt.port: must be an integer from 1 to 65535'；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject'invalid WMD2DOCX_PORT: must be an integer from 1 to 65535')，再無則用22000，預設22000
+ * @param {String} [opt.url=''] 輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，''視為未給，預設''
  * @param {String} opt.fpInMd 輸入來源Markdown檔位置字串
  * @param {String} [opt.fpOutDocx=''] 輸入轉出Docx檔位置字串，與fpOutHtml皆未給時預設於md旁產出同名docx，預設''
  * @param {String} [opt.fpOutHtml=''] 輸入轉出Html檔位置字串，預設''
  * @param {String} [opt.fpInTemp=''] 輸入本機Docx模板檔位置字串，給予時以base64夾帶至服務端，預設''
  * @param {String} [opt.templateName=''] 輸入服務端模板檔名字串，預設''
  * @param {String} [opt.name=''] 輸入輸出檔名主體字串，未給則取md檔名，預設''
- * @param {String} [opt.token=''] 輸入x-api-token字串，未給則取環境變數WMD2DOCX_TOKEN，預設''
+ * @param {String} [opt.token=''] 輸入x-api-token字串，去除前後空白後送出，全空白視為未給，未給則取環境變數WMD2DOCX_TOKEN(同樣去除前後空白)，預設''
  * @param {Object} [opt.optMd2html] 輸入傳予w-md2html之設定物件
  * @param {Object} [opt.optHtml2docx] 輸入傳予w-html2docx之設定物件，其imgHeightReserveLines未給時由服務端預設4(行格線模板之圖片下方預留格數，給null停用，見cvMdToDocx)
  * @param {Boolean|Object} [opt.keepCaption=false] 輸入是否於服務端使圖名、表名與其圖、表同頁(true或{labels})；有產出docx而服務端回應未帶其結果時(服務端版本不支援)reject且不寫檔，預設false
  * @param {Boolean|Object} [opt.toc=false] 輸入是否於服務端添加章節目錄、圖目錄、表目錄並重編頁碼(true或addDocxToc之設定物件，其timeoutMs由服務端決定而不採用)；有產出docx而服務端回應未帶目錄結果時(服務端版本不支援)reject且不寫檔，預設false
- * @param {Number} [opt.timeoutMs=600000] 輸入逾時毫秒數，轉檔含Word啟動故預設10分鐘，預設600000
- * @param {Integer} [opt.retries=3] 輸入連線層失敗之重試次數整數，預設3
- * @returns {Promise} 回傳Promise，resolve回傳結果物件{ms,nAssets,template,[html],[docx],[keepCaption],[toc]}，其中html與docx為{fp,size}，keepCaption與toc為服務端之同名結果，reject回傳錯誤訊息
+ * @param {Integer} [opt.timeoutMs=600000] 輸入逾時毫秒數，1至2147483647之整數，非預期之值(0、小數、超過計時器上限、非數字)採預設，轉檔含Word啟動故預設10分鐘，預設600000
+ * @param {Integer} [opt.retries=3] 輸入連線層失敗之重試次數，0至4294967295之整數，非預期之值採預設3；重試前依序等待3、8、15秒(其後皆15秒)，逾時不重試，預設3
+ * @returns {Promise} 回傳Promise，resolve回傳結果物件{ms,nAssets,template,[html],[docx],[keepCaption],[toc]}，其中html與docx為{fp,size}，keepCaption與toc為服務端之同名結果，reject回傳錯誤訊息字串(本機檔不存在之訊息不含路徑)
  * @example
  *
  * import { cvMdTo } from 'w-md2docx/src/rmApiClient.mjs'
@@ -215,24 +259,35 @@ function readAssets(md, dirMd) {
  */
 async function cvMdTo(opt = {}) {
 
-    //url
-    let url = getUrl(opt)
+    //rd, url, token, timeoutMs (給了而無效之opt、url、port即reject, 不連線)
+    let rd = getOptReader('w-md2docx rmApiClient cvMdTo', opt)
+    let conn = null
+    try {
+        conn = readConn(rd, 600000)
+    }
+    catch (err) {
+        return Promise.reject(toErrText(err))
+    }
+    let { url, token, timeoutMs, maskedUrl, errText } = conn
+
+    //retries (連線層失敗之重試次數)
+    let retries = rd.int('retries', 3, { use: 'count' }, 'a non-negative integer')
 
     //fpInMd
-    let fpInMd = get(opt, 'fpInMd', '')
-    if (!isestr(fpInMd)) {
+    let fpInMd = rd('fpInMd', '', isestr)
+    if (fpInMd === '') {
         return Promise.reject('fpInMd must be a non-empty string')
     }
     fpInMd = path.resolve(fpInMd)
     if (!fsIsFile(fpInMd)) {
-        return Promise.reject(`fpInMd[${fpInMd}] does not exist`)
+        return Promise.reject('fpInMd does not exist') //why: 不回顯本機路徑(MD-D6, V20)
     }
 
     //fpOutDocx, fpOutHtml
-    let fpOutDocx = get(opt, 'fpOutDocx', '')
-    fpOutDocx = isestr(fpOutDocx) ? path.resolve(fpOutDocx) : ''
-    let fpOutHtml = get(opt, 'fpOutHtml', '')
-    fpOutHtml = isestr(fpOutHtml) ? path.resolve(fpOutHtml) : ''
+    let fpOutDocx = rd('fpOutDocx', '', isestr)
+    fpOutDocx = fpOutDocx !== '' ? path.resolve(fpOutDocx) : ''
+    let fpOutHtml = rd('fpOutHtml', '', isestr)
+    fpOutHtml = fpOutHtml !== '' ? path.resolve(fpOutHtml) : ''
     if (fpOutDocx === '' && fpOutHtml === '') {
         //未指定輸出時, 預設於 md 旁產出同名 docx
         fpOutDocx = path.resolve(path.dirname(fpInMd), `${path.basename(fpInMd).replace(/\.md$/i, '')}.docx`)
@@ -257,8 +312,8 @@ async function cvMdTo(opt = {}) {
     }
 
     //name (輸出檔名主體, 未指定則取 md 檔名)
-    let name = get(opt, 'name', '')
-    if (!isestr(name)) {
+    let name = rd('name', '', isestr)
+    if (name === '') {
         name = path.basename(fpInMd).replace(/\.md$/i, '')
     }
 
@@ -269,93 +324,68 @@ async function cvMdTo(opt = {}) {
         out,
         assets,
     }
-    let optMd2html = get(opt, 'optMd2html', null)
-    if (isobj(optMd2html)) {
+    let optMd2html = rd('optMd2html', null, isobj)
+    if (optMd2html !== null) {
         body.optMd2html = optMd2html
     }
-    let optHtml2docx = get(opt, 'optHtml2docx', null)
-    if (isobj(optHtml2docx)) {
+    let optHtml2docx = rd('optHtml2docx', null, isobj)
+    if (optHtml2docx !== null) {
         body.optHtml2docx = optHtml2docx
     }
-    let templateName = get(opt, 'templateName', '')
-    if (isestr(templateName)) {
+    let templateName = rd('templateName', '', isestr)
+    if (templateName !== '') {
         body.templateName = templateName.trim()
     }
-    let keepCaption = get(opt, 'keepCaption', false)
+    let keepCaption = rd.read('keepCaption')
     let needKeep = (keepCaption === true || isobj(keepCaption))
     if (needKeep) {
         body.keepCaption = keepCaption
     }
-    let toc = get(opt, 'toc', false)
+    let toc = rd.read('toc')
     let needToc = (toc === true || isobj(toc))
     if (needToc) {
         body.toc = toc
     }
-    let fpInTemp = get(opt, 'fpInTemp', '')
-    if (isestr(fpInTemp)) {
+    let fpInTemp = rd('fpInTemp', '', isestr)
+    if (fpInTemp !== '') {
         fpInTemp = path.resolve(fpInTemp)
         if (!fsIsFile(fpInTemp)) {
-            return Promise.reject(`fpInTemp[${fpInTemp}] does not exist`)
+            return Promise.reject('fpInTemp does not exist') //why: 不回顯本機路徑(MD-D6, V20)
         }
         body.templateBase64 = fs.readFileSync(fpInTemp).toString('base64')
     }
 
     //headers
     let headers = { 'content-type': 'application/json' }
-    let token = getToken(get(opt, 'token', ''))
     if (token !== '') {
         headers['x-api-token'] = token
     }
 
-    //timeoutMs (轉檔含 Word 啟動, 預設 10 分鐘)
-    let timeoutMs = get(opt, 'timeoutMs', null)
-    if (!ispnum(timeoutMs)) {
-        timeoutMs = 600000
-    }
-    timeoutMs = cdbl(timeoutMs)
-
-    //retries (連線層失敗之重試次數)
-    let retries = get(opt, 'retries', null)
-    if (!isp0int(retries)) {
-        retries = 3
-    }
-    retries = cint(retries)
-
     //post
     //why: 連線層失敗(網路瞬斷、服務端重啟、TCP 佇列滿)屬暫時性, 須重試;
-    //     逾時與業務錯誤(HTTP 4xx/5xx)則不重試——前者重試只會更久, 後者重試結果相同
+    //     逾時與業務錯誤(HTTP 4xx/5xx)則不重試——前者重試只會更久, 後者重試結果相同(HTTP回應為fulfilled, 不重試)
     let cBody = JSON.stringify(body)
     let res = null
-    let errLast = ''
-    for (let i = 0; i <= retries; i++) {
-
-        if (i > 0) {
-            let msWait = [0, 3000, 8000, 15000][i] || 15000
-            console.log(`connection failed, retrying in ${msWait / 1000}s (${i}/${retries}): ${errLast}`)
-            await new Promise((resolve) => setTimeout(resolve, msWait))
-        }
-
-        try {
-            res = await fetch(`${url}/api/convert`, {
-                method: 'POST',
-                headers,
-                body: cBody,
-                signal: AbortSignal.timeout(timeoutMs),
-            })
-            errLast = ''
-            break
-        }
-        catch (err) {
-            let nameErr = get(err, 'name', '')
-            errLast = toErrText(err) || 'unknown error'
-            if (nameErr === 'TimeoutError' || nameErr === 'AbortError') {
-                return Promise.reject(`Conversion timed out (no response within ${timeoutMs} ms): ${url}`)
-            }
-        }
-
+    try {
+        res = await pmRetry(() => fetch(`${url}/api/convert`, {
+            method: 'POST',
+            headers,
+            body: cBody,
+            signal: AbortSignal.timeout(timeoutMs),
+        }), {
+            maxAttempts: retries + 1,
+            delayMs: (n) => msWaits[n] || 15000,
+            shouldRetry: (r) => r.status === 'rejected' && !isTimeoutErr(r.reason),
+            onRetry: (r, n, ms) => {
+                console.log(`connection failed, retrying in ${ms / 1000}s (${n}/${retries}): ${errText(r.reason) || 'unknown error'}`)
+            },
+        })
     }
-    if (errLast !== '') {
-        return Promise.reject(`Unable to connect to the conversion service ${url} (retried ${retries} times): ${errLast}`)
+    catch (err) {
+        if (isTimeoutErr(err)) {
+            return Promise.reject(`Conversion timed out (no response within ${timeoutMs} ms): ${maskedUrl}`)
+        }
+        return Promise.reject(`Unable to connect to the conversion service ${maskedUrl} (retried ${retries} times): ${errText(err) || 'unknown error'}`)
     }
 
     //rt
@@ -370,10 +400,10 @@ async function cvMdTo(opt = {}) {
 
     //圖名表名同頁與目錄之結果: 有要求且有產出 docx 時回應須帶該結果, 未帶代表服務端版本不支援而略過, 不寫出缺此處理之 docx
     if (needKeep && fpOutDocx !== '' && !isobj(get(rt, 'keepCaption'))) {
-        return Promise.reject(`The conversion service did not report the keepCaption result, it may not support keepCaption, please update w-md2docx on the service: ${url}`)
+        return Promise.reject(`The conversion service did not report the keepCaption result, it may not support keepCaption, please update w-md2docx on the service: ${maskedUrl}`)
     }
     if (needToc && fpOutDocx !== '' && !isobj(get(rt, 'toc'))) {
-        return Promise.reject(`The conversion service did not report the TOC result, it may not support toc, please update w-md2docx on the service: ${url}`)
+        return Promise.reject(`The conversion service did not report the TOC result, it may not support toc, please update w-md2docx on the service: ${maskedUrl}`)
     }
 
     //寫出並驗證產物(以實體檔大小為準)
@@ -393,11 +423,14 @@ async function cvMdTo(opt = {}) {
         if (!isestr(b64)) {
             return `the service did not return ${tag}`
         }
-        fs.mkdirSync(path.dirname(fpOut), { recursive: true })
-        fs.writeFileSync(fpOut, Buffer.from(b64, 'base64'))
+        //why: 原子寫入(上層資料夾自動建立), 中途中止不留半份檔; 失敗訊息不含路徑(MD-D6)
+        let rw1 = fsWriteBufferAtomic(fpOut, Buffer.from(b64, 'base64'))
+        if (get(rw1, 'error') !== undefined) {
+            return `Failed to write ${tag}: ${toErrText(rw1.error)}`
+        }
         let size = fs.statSync(fpOut).size
         if (size === 0) {
-            return `${tag} is empty after being written: ${fpOut}`
+            return `${tag} is empty after being written`
         }
         rw[tag] = { fp: fpOut, size }
         return ''
@@ -419,13 +452,15 @@ async function cvMdTo(opt = {}) {
 /**
  * 查詢轉檔服務之健康狀態
  *
+ * opt之讀取與檢查同cvMdTo(非一般物件、url、port、環境變數WMD2DOCX_PORT給了而無效即reject且不連線)；reject訊息中之服務網址經遮罩(如'http://***')。
+ *
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
- * @param {Integer} [opt.port=22000] 輸入服務埠號整數，未給則取環境變數WMD2DOCX_PORT，再無則用22000，預設22000
- * @param {String} [opt.url=''] 輸入服務完整位址字串，給予時覆寫host與port，預設''
- * @param {String} [opt.token=''] 輸入x-api-token字串，未給則取環境變數WMD2DOCX_TOKEN，預設''
- * @param {Number} [opt.timeoutMs=20000] 輸入逾時毫秒數，預設20000
- * @returns {Promise} 回傳Promise，resolve回傳服務端回傳之狀態物件，reject回傳錯誤訊息
+ * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
+ * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數，給了而無效即reject；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject)，再無則用22000，預設22000
+ * @param {String} [opt.url=''] 輸入服務完整位址字串，須為http或https網址，給予時覆寫host與port，給了而無效即reject，''視為未給，預設''
+ * @param {String} [opt.token=''] 輸入x-api-token字串，去除前後空白後送出，全空白視為未給，未給則取環境變數WMD2DOCX_TOKEN，預設''
+ * @param {Integer} [opt.timeoutMs=20000] 輸入逾時毫秒數，1至2147483647之整數，非預期之值採預設，預設20000
+ * @returns {Promise} 回傳Promise，resolve回傳服務端回傳之狀態物件，reject回傳錯誤訊息字串
  * @example
  *
  * import { health } from 'w-md2docx/src/rmApiClient.mjs'
@@ -437,22 +472,22 @@ async function cvMdTo(opt = {}) {
  */
 async function health(opt = {}) {
 
-    //url
-    let url = getUrl(opt)
+    //rd, url, token, timeoutMs (給了而無效之opt、url、port即reject, 不連線)
+    let rd = getOptReader('w-md2docx rmApiClient health', opt)
+    let conn = null
+    try {
+        conn = readConn(rd, 20000)
+    }
+    catch (err) {
+        return Promise.reject(toErrText(err))
+    }
+    let { url, token, timeoutMs, maskedUrl, errText } = conn
 
     //headers
     let headers = {}
-    let token = getToken(get(opt, 'token', ''))
     if (token !== '') {
         headers['x-api-token'] = token
     }
-
-    //timeoutMs
-    let timeoutMs = get(opt, 'timeoutMs', null)
-    if (!ispnum(timeoutMs)) {
-        timeoutMs = 20000
-    }
-    timeoutMs = cdbl(timeoutMs)
 
     //fetch
     let res = null
@@ -460,13 +495,13 @@ async function health(opt = {}) {
         res = await fetch(`${url}/api/health`, { headers, signal: AbortSignal.timeout(timeoutMs) })
     }
     catch (err) {
-        return Promise.reject(`Unable to connect to the conversion service ${url}: ${toErrText(err)}`)
+        return Promise.reject(`Unable to connect to the conversion service ${maskedUrl}: ${errText(err)}`)
     }
 
     //rt
     let rt = await res.json().catch(() => null)
     if (!isobj(rt)) {
-        return Promise.reject(`Invalid response from the conversion service ${url}: HTTP ${res.status}`)
+        return Promise.reject(`Invalid response from the conversion service ${maskedUrl}: HTTP ${res.status}`)
     }
 
     return rt

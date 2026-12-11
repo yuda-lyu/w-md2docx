@@ -1,9 +1,10 @@
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
 import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
+import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import WMd2html from 'w-md2html/src/WMd2html.mjs'
 import WHtml2docx from 'w-html2docx/src/WHtml2docx.mjs'
@@ -25,10 +26,10 @@ import { toErrText, retryBusy, runExclusive, assertReadable } from './utils.mjs'
  *
  * keepCaption與toc須將docx整份讀入記憶體，單檔上限為2 GiB-1位元組(fs.readFileSync)，超過時於讀檔前以指出原因之訊息reject並刪除本次產出之docx。
  *
- * @param {String} fpInMd 輸入來源Markdown檔位置字串
+ * @param {String} fpInMd 輸入來源Markdown檔位置字串，不存在時reject 'fpInMd does not exist'(訊息不帶路徑)
  * @param {String} fpOutDocx 輸入轉出Docx檔位置字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔位置字串，未給則由w-html2docx使用其內建模板，預設''
+ * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔位置字串，未給則由w-html2docx使用其內建模板，不存在時reject 'fpInTemp does not exist'(訊息不帶路徑)，預設''
  * @param {String} [opt.fpOutHtml=''] 輸入另存中介Html檔位置字串，此檔為供Word轉檔之中介檔，以本機絕對路徑引用圖片而不自足(圖檔移走即無法顯示)，要自足之Html請改用w-md2html或cvMdTo之out為'html'；未給則中介檔產於系統暫存夾並於轉檔後刪除，預設''
  * @param {Object} [opt.optMd2html={}] 輸入傳予w-md2html之設定物件(如imgWidthMax、fontSizeScale等)，其imgConvertToBase64恆為false，不採用給定值，預設{}
  * @param {Object} [opt.optHtml2docx={}] 輸入傳予w-html2docx之設定物件(如imgRatioWidthMax、fontFamilies等)，其imgHeightReserveLines未給時預設4：行格線模板之圖片下方預留4格，供圖區塊間之空段落與至多2行之圖名使用，使整頁高之圖片與其圖名可同頁，無行格線之模板不生效，給null停用(見w-html2docx)，預設{}
@@ -60,7 +61,7 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
     }
     fpInMd = path.resolve(fpInMd)
     if (!fsIsFile(fpInMd)) {
-        return Promise.reject(`fpInMd[${fpInMd}] does not exist`)
+        return Promise.reject('fpInMd does not exist') //不回顯路徑(dspec V20)
     }
 
     //check fpOutDocx
@@ -76,8 +77,8 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
         fpOutHtml = path.resolve(fpOutHtml)
     }
     else {
-        //檔名唯一, 避免與被鎖定之同名殘檔衝突造成 EBUSY
-        fpOutHtml = path.join(os.tmpdir(), `wmd2docx_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.html`)
+        //檔名唯一(wsemi genTmpFilePath: 前綴+pid+亂數), 避免與被鎖定之同名殘檔衝突造成 EBUSY
+        fpOutHtml = genTmpFilePath('html', { prefix: 'wmd2docx_' })
     }
 
     //optMd2html
@@ -104,7 +105,7 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
     if (isestr(fpInTemp)) {
         fpInTemp = path.resolve(fpInTemp)
         if (!fsIsFile(fpInTemp)) {
-            return Promise.reject(`fpInTemp[${fpInTemp}] does not exist`)
+            return Promise.reject('fpInTemp does not exist') //不回顯路徑(dspec V20)
         }
         optHtml2docx.fpInTemp = fpInTemp
     }
@@ -171,21 +172,10 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
                 assertReadable(fpOutDocx, 'docx') //整份讀入記憶體, 超過 fs.readFileSync 上限時於讀檔前以明確訊息拋出
                 let r = prepDocxKeep(new Uint8Array(fs.readFileSync(fpOutDocx)), isobj(keepCaption) ? keepCaption : {})
                 if (r.info.changed) {
-                    //以暫存檔改名取代, 寫入中斷時不留半份 docx
-                    let fpTmp = `${fpOutDocx}.${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.tmp`
-                    try {
-                        fs.writeFileSync(fpTmp, r.u8)
-                        await retryBusy(() => fs.renameSync(fpTmp, fpOutDocx))
-                    }
-                    finally {
-                        if (fsIsFile(fpTmp)) {
-                            try {
-                                fs.unlinkSync(fpTmp)
-                            }
-                            catch (err) {
-                                //殘檔被鎖, 略過
-                            }
-                        }
+                    //以 wsemi fsWriteBufferAtomic 原子寫入(同夾暫存檔再改名, 占用類錯誤重試), 寫入中斷時不留半份 docx
+                    let rw = fsWriteBufferAtomic(fpOutDocx, r.u8)
+                    if (get(rw, 'error') !== undefined) {
+                        throw new Error(`can not write docx: ${toErrText(rw.error)}`)
                     }
                 }
                 rKeep = { ...r.info, ms: Date.now() - msKeep }
