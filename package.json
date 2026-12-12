@@ -1,13 +1,13 @@
 {
   "name": "w-md2docx",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "description": "把Markdown轉為Word文件之工具,含目錄與遠端轉檔服務",
   "main": "dist/w-md2docx.umd.js",
   "dependencies": {
     "@hapi/hapi": "^21.4.14",
     "fflate": "^0.8.3",
     "w-html2docx": "^1.0.101",
-    "w-md2html": "^1.1.80",
+    "w-md2html": "^1.1.81",
     "wsemi": "^1.9.112"
   },
   "devDependencies": {
