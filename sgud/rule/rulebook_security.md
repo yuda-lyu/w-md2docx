@@ -14,7 +14,7 @@
 ### R-SEC-2 opt 與請求之檢查:安全、寫入目標類給了而無效即拒,一般執行參數無效取預設;訊息只含參數名與說明(2026-12-11,md1069)
 
 - 規則(依主控跨套件規格〈輸入參數之檢測機制〉K3、V4、V19、V20):opt 一律經 wsemi `getOptReader` 讀自有屬性;opt 非一般物件時嚴格讀取 reject `invalid opt: must be a readable object`.各鍵:
-  - `rmApiServer`:`port` `rd.strictInt`(`{ use: 'safe', min: 0, max: 65535 }`,0 為系統配發)、`host` `rd.strict`(非全空白字串,trim)、`token` `rd.strict`(`''` 或非全空白字串,trim;`undefined`／`null`／`''` 為不啟用)、`dirWork` `rd.strict`(`chkPath` nonBlank,`''` 為預設)、`maxMb` `rd.num`(`{ use: 'positive', max: 8589934591 }`,上限使換算之位元組數為安全整數;無效取 256);全部於啟動與建夾之前讀.
+  - `rmApiServer`:`port` `rd.strictInt`(`{ use: 'listenPort' }`,wsemi 1.9.113 起;0~65535,0 為系統配發;數字字串轉為數值;邊界由 `api-rmApiServer`〈port邊界…〉逐值斷言)、`host` `rd.strict`(非全空白字串,trim)、`token` `rd.strict`(`''` 或非全空白字串,trim;`undefined`／`null`／`''` 為不啟用)、`dirWork` `rd.strict`(`chkPath` nonBlank,`''` 為預設)、`maxMb` `rd.num`(`{ use: 'positive', max: 8589934591 }`,上限使換算之位元組數為安全整數;無效取 256);全部於啟動與建夾之前讀.
   - `rmApiClient`:`url` `rd.strict`(`isHttpUrl`,`''` 為未給)、`port` `rd.strictInt`(`{ use: 'port' }`)、環境變數 `WMD2DOCX_PORT`(經 `getEnvValue`;空字串為未設,非空而無效即拋 `invalid WMD2DOCX_PORT: …`;給 `url` 時不讀)、`host`／`token`(與其環境變數)全空白視為未給且 trim、`timeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`)、`retries` `rd.int`(`{ use: 'count' }`),重試以 `pmRetry`(等待 `[0, 3000, 8000, 15000][n] || 15000`,逾時不重試).
   - `cvMdTo`:`mdBase64` `rd.strict`(`isb64`)、`dirWork` 同服務端;工作夾 `job_<genID(16)>`.
   - 請求之 base64(`mdBase64`、`templateBase64`／`template.base64`、`assets[i].base64`)以 `isb64` 判定,無效為 400;`templateBase64`／`template.base64`、`assets[i].base64` 可帶 `data:…;base64,` 前綴(先去前綴再判),`mdBase64` 不可(經 `cvMdTo` 嚴格判定,帶前綴即 400);`assets` 先全部檢查(路徑經 `isPathInside`)再寫檔.

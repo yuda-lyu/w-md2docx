@@ -130,7 +130,7 @@ async function rmApiServer(opt = {}) {
     let rd = getOptReader('w-md2docx rmApiServer', opt)
 
     //port (0 為由系統自動配置, 供測試等場景避免撞埠; 實際埠號由 server.info.port 取得)
-    let port = rd.strictInt('port', 22000, { use: 'safe', min: 0, max: 65535 }, 'an integer from 0 to 65535')
+    let port = rd.strictInt('port', 22000, { use: 'listenPort' }, 'an integer from 0 to 65535')
 
     //host
     let host = rd.strict('host', '0.0.0.0', (v) => isstr(v) && v.trim() !== '', 'a non-empty string').trim()

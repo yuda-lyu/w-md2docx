@@ -80,7 +80,7 @@
 ## 服務端與用戶端之輸入檢查、白名單與不回顯(2026-12-11,md1069,R-SEC-1~4)
 
 - **修前紅以鏡像根,不動工作檔**:`git archive HEAD src test package.json` 解到 `./tmp/md1069/mirror`,再把新測試複製進去;鏡像無 `node_modules`,讀 `./node_modules/...` 之案(`unit-docxToc` 之 `prepDocxToc` 讀 w-html2docx 之 `tmp.docx`、`unit-utils` 於 describe 讀 manifest)在鏡像內必紅,屬鏡像所致——改自 repo 根以鏡像之測試路徑起 mocha(鏡像測試之相對 import 指向鏡像之 `src`,裸名套件解析到 repo 之 `node_modules`),即得真正之修前紅.修前紅須分列「紅/鏡像所致/行為保持/對舊碼無鑑別力」.
-- **wsemi `getOptReader` 之用法要點**(1.9.112):`rd.strict*` 遇 opt 非一般物件才拋 `invalid opt: must be a readable object`,寬鬆讀取不拋——故要讓「opt 非物件即拒」生效,入口須有嚴格讀取且位於任何副作用(連線、建夾、啟動)之前(`rmApiClient` 之 `url`、`rmApiServer` 之 `port`);`rd.int`/`rd.num` 對數字字串去頭尾空白後取值(`' 4 '` 得 4,`'0x10'` 無效);`use: 'port'` 為 1~65535 且不能以 `min: 0` 放寬,須收 0 者用 `{ use: 'safe', min: 0, max: 65535 }`;`use: 'timer'` 上限 2147483647(超過時 Node 以 1 毫秒觸發).
+- **wsemi `getOptReader` 之用法要點**(1.9.112):`rd.strict*` 遇 opt 非一般物件才拋 `invalid opt: must be a readable object`,寬鬆讀取不拋——故要讓「opt 非物件即拒」生效,入口須有嚴格讀取且位於任何副作用(連線、建夾、啟動)之前(`rmApiClient` 之 `url`、`rmApiServer` 之 `port`);`rd.int`/`rd.num` 對數字字串去頭尾空白後取值(`' 4 '` 得 4,`'0x10'` 無效);`use: 'port'` 為 1~65535 且不能以 `min: 0` 放寬,須收 0 者於 1.9.112 以前只得寫 `{ use: 'safe', min: 0, max: 65535 }`,1.9.113 起改用 `{ use: 'listenPort' }`(見 md1081 一節);`use: 'timer'` 上限 2147483647(超過時 Node 以 1 毫秒觸發).
 - **網址遮罩用 `maskDiagText` 帶標籤之秘密**:`maskDiagUrl(url, { schemes: ['http', 'https'] })` 得 `http://***`;fetch 之錯誤訊息可能夾帶完整請求網址(含帳密),以 `maskDiagText(text, [{ value: url, label: maskedUrl }, token])` 取代,內建之網址帳密樣式與之重疊時仍採標籤(實測 `fetch failed for http://***/api/convert`).只用 `split(url).join(...)` 會漏百分比編碼與 JSON 跳脫形.
 - **Node `fetch` 拒絕含帳密之網址**(`TypeError: Request cannot be constructed from a URL that includes credentials: <完整網址>`,訊息含帳密),故遮罩不可省;此錯誤被當成連線層失敗而重試(已知限制).
 - **`isb64('')` 為 true、不收空白與換行**:非空須另判(`isestr`);MIME 76 字元換行之 base64 會被拒(破壞性變更 12).
@@ -111,6 +111,12 @@
 - **mutcheck 跑期間禁改被選之 src 與測試檔**(同 md1069),結束後以雜湊核對還原(工具自驗).
 - **`--rerun` 不保證沿用前次之 `--test-cmd`**:前次以 `--test-files`＋`--test-cmd`(`--grep` 只跑不需 Word 之案)併用,重跑只沿用 `--test-files`,實際改跑整檔真 Word(每變異約 5 分);重跑一律明給 `--test-cmd`.中途 `TaskStop` 後 `src/` 留有變異,須 `mutcheck <repo> --restore <該次 out>` 還原並以 `cmp` 對 `<out>/orig/` 回驗.
 - **`cvMdToDocx` 不需 Word 組之補案(md1080 G4:74 變異殺 60,存活 14 → 補案殺 10、等價 4)**:說明/標籤字串變異(7 項)以 `debug: true`＋`funLog` 逐字斷言警告殺掉;「有效之非空 `fpOutHtml` 通過檢查」原只測無效與空值,補一案(`chkPath` 引數變異);`imgHeightReserveLines` 補「鍵存在而值為 `undefined`」案(`||`→`&&`);`imgConvertToBase64` 之恆為 false 以假轉檔器所收之中介 html 無 `data:` 驗證(不需 Word).等價 4 項:`fpOutHtml` 預設值 `''`→`undefined`(唯一消費者 `isestr`)、`chkPath` 之標籤(只比回傳是否為 `''`)、`optMd2html`/`optHtml2docx` 預設值 `{}`→`undefined`(其唯一消費者為展開);證據為 `{...undefined}` 與 `{...{}}` 相同及 `chkPath` 判定表.
+
+## 跟上 wsemi 1.9.113(2026-12-13,md1081,R-SEC-2)
+
+- **連動後跟跑 5 failing 皆為逐字釘住舊警告**:`getOptReader` 未給 `defDesc` 時之警告,1.9.112 以前結尾為 `using default` 後再接 `the default`(誤植),1.9.113 起為 `, using the default`;釘住之 19 行分布於 `unit-docxToc`(9)、`unit-cvMdTo`(4)、`unit-cvMdToDocx`(3)、`unit-docxKeep`(2)、`api-rmApiServer`(1).只改測試期望字樣,`src/` 不含該字樣、不加相容.修前紅:以 HEAD 版之 5 個測試檔放鏡像根對 1.9.113 跑,5 個失敗案 5 failing.
+- **`use: 'listenPort'` 為等價改寫,無修前紅**:`{ use: 'listenPort' }`(0~65535,收 0)與 `{ use: 'safe', min: 0, max: 65535 }` 以 `rd.strictInt` 對 27 個值(含數字字串、-0、NaN、Infinity、2**53、`null`、陣列、物件)逐值比對 0 差異.**數字字串收**(`'80'`、`' 80 '`、`'0'`、`'65535'` 轉為數值;`'65536'`、`'-1'`、`'1.5'`、`'0x10'`、`''` 拒),與 JSDoc 與跨套件規格之例一致——派工書曾預期 `'80'` 拒,以實測為準.邊界值以 `api-rmApiServer`〈port邊界…〉逐值斷言.
+- **邊界案之鑑別力以鏡像根驗**:鏡像根只含 `src`、`test`、`package.json`(不建目錄連結),以 repo 之 mocha 於鏡像根為 cwd 起測,裸名套件向上解析到 repo 之 `node_modules`;原版綠,`use: 'port'`(不收 0)、`min: 1`、`max: 65534`、`max: 65536`、`min: -1`、無範圍六個變異皆紅.mutcheck 對該行(7 變異,`--files src/rmApiServer.mjs --test-files test/api-rmApiServer.test.mjs`,基準 19 秒)7/7 殺.
 
 ## 其他
 

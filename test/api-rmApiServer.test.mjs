@@ -303,7 +303,7 @@ describe('rmApiServer', function() {
         let s4 = await rmApiServer({ maxMb: 'ZZECHO', keepWork: 'ZZECHO', autoStart: false, dirWork: path.resolve(fdTmp, 'work2'), debug: true, funLog: (m) => logs.push(m) })
         await s4.stop()
         assert.strict.deepEqual(logs.filter((m) => m.startsWith('[w-md2docx rmApiServer] invalid opt.maxMb')), ['[w-md2docx rmApiServer] invalid opt.maxMb: must be a positive number up to 8589934591, using default 256'])
-        assert.strict.deepEqual(logs.filter((m) => m.startsWith('[w-md2docx rmApiServer] invalid opt.keepWork')), ['[w-md2docx rmApiServer] invalid opt.keepWork: must be a boolean, using default the default']) //未給預設值說明時getOptReader用the default(autoStart同)
+        assert.strict.deepEqual(logs.filter((m) => m.startsWith('[w-md2docx rmApiServer] invalid opt.keepWork')), ['[w-md2docx rmApiServer] invalid opt.keepWork: must be a boolean, using the default']) //未給預設值說明時getOptReader用the default(autoStart同)
         assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
     })
 
@@ -383,6 +383,28 @@ describe('rmApiServer', function() {
         finally {
             await s.stop()
         }
+    })
+
+    //MD-D7(MD14)、第1081項②: opt.port為監聽埠(0至65535之整數, 數字字串亦可; 0為由系統配置), 邊界值逐一斷言(讀取規則為wsemi之use: 'listenPort')
+    //收: 0、65535(含數字字串, 轉為數值); 拒: -1、65536、1.5(含其數字字串), 拒收之訊息固定
+    it('port邊界: 0、65535與數字字串收(轉為數值), -1、65536、1.5拒', async function() {
+        let msgPort = 'invalid opt.port: must be an integer from 0 to 65535'
+        let accepted = [[0, 0], [65535, 65535], ['0', 0], ['65535', 65535], ['80', 80], [' 80 ', 80]]
+        for (let [v, expected] of accepted) {
+            let s = await rmApiServer({ port: v, autoStart: false, dirWork: path.resolve(fdTmp, 'work2') })
+            try {
+                assert.strict.equal(s.settings.port, expected, `accept ${JSON.stringify(v)}`)
+                assert.strict.equal(typeof s.settings.port, 'number', `accept ${JSON.stringify(v)}`)
+            }
+            finally {
+                await s.stop()
+            }
+        }
+        let rejected = [-1, 65536, 1.5, '-1', '65536', '1.5']
+        for (let v of rejected) {
+            await assert.rejects(rmApiServer({ port: v, autoStart: false, dirWork: path.resolve(fdTmp, 'work-reject-port') }), (e) => e instanceof Error && e.message === msgPort, `reject ${JSON.stringify(v)}`)
+        }
+        assert.strict.equal(fs.existsSync(path.resolve(fdTmp, 'work-reject-port')), false) //拒收前無任何副作用(不建工作夾)
     })
 
     //模板名之錯誤訊息列出服務端可用之模板名, 無可用模板時為none(不回顯請求之值)

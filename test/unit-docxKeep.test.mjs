@@ -79,8 +79,8 @@ describe('docxKeep', function() {
             assert.strict.deepEqual(r, { fig: '圖', tab: '表' })
             let d = 'a non-empty string without spaces, quotes and backslashes'
             assert.strict.deepEqual(logs, [
-                `[w-md2docx normLabels] invalid opt.fig: must be ${d}, using default the default`,
-                `[w-md2docx normLabels] invalid opt.tab: must be ${d}, using default the default`,
+                `[w-md2docx normLabels] invalid opt.fig: must be ${d}, using the default`,
+                `[w-md2docx normLabels] invalid opt.tab: must be ${d}, using the default`,
             ])
         })
 

@@ -140,9 +140,9 @@ describe('cvMdToDocx 輸入檢查(不需Word)', function() {
         assert.strict.deepEqual(mine(), [])
         await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { fpInTemp: 5, optMd2html: 'ZZECHO', optHtml2docx: 'ZZECHO', debug: true, funLog }), isReach)
         assert.strict.deepEqual(mine(), [
-            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be an object, using default the default',
-            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be an object, using default the default',
-            '[w-md2docx cvMdToDocx] invalid opt.fpInTemp: must be a non-empty string, using default the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be an object, using the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be an object, using the default',
+            '[w-md2docx cvMdToDocx] invalid opt.fpInTemp: must be a non-empty string, using the default',
         ])
         assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
     })
