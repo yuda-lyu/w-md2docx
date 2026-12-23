@@ -188,6 +188,20 @@ describe('docxToc', function() {
             assert.strict.equal(byText(rStd.ps, '2026年10月').sectPr, s1)
         })
 
+        it('封面節沿用原分節之紙張大小、邊界、欄與格線', function() {
+            let fin = getSectFinal()
+            let want = ['pgSz', 'pgMar', 'cols', 'docGrid'].map((tag) => (fin.match(new RegExp(`<w:${tag}\\b[^>]*/>`)) || [''])[0])
+            assert.strict.equal(want.includes(''), false, fin)
+            assert.strict.equal(rStd.sects[0], `<w:sectPr>${want.join('')}</w:sectPr>`)
+        })
+
+        it('大綱階層僅由段落樣式定義之標題亦列入目錄', function() {
+            let hs = (t, id) => `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`
+            let r = prep(cover() + hs('第一章 樣式', '1') + body('內文。') + hs('1.1 樣式小節', '2') + body('內文。'))
+            assert.strict.equal(r.info.skip, '')
+            assert.strict.deepEqual(r.info.expect.toc, ['第一章 樣式', '1.1 樣式小節'])
+        })
+
         it('目錄欄位: 層級依正文標題與maxLevels(第4層不列), 有圖名表名才列圖目錄表目錄, 無前置章節不加書籤', function() {
             assert.strict.deepEqual(rStd.tocs, ['TOC \\o "1-3" \\h \\z \\u', 'TOC \\h \\z \\c "圖"', 'TOC \\h \\z \\c "表"'])
             assert.strict.deepEqual(rStd.info.levels, [1, 3])
@@ -578,6 +592,253 @@ describe('docxToc', function() {
             assert.strict.equal(checkDocxToc(simulateWordToc(r2.u8, r2.info), r2.info).ok, true)
             assert.strict.deepEqual(checkDocxToc(simulateWordToc(r2.u8, r2.info, { tamper: 'bodyFooter' }), r2.info).errs, ['the body section should inherit the footer of the previous section and be numbered from 1'])
             assert.strict.deepEqual(checkDocxToc(simulateWordToc(r.u8, r.info), { ...r.info, cover: false }).errs, ['the document has 3 sections but 2 are expected'])
+        })
+
+    })
+
+    //封面節之頁首頁尾: 使用者看到的封面頁不顯示頁首頁尾; Word 存檔時會自行替封面節補參照, 故以部件是否畫出東西判定
+    describe('封面節之頁首頁尾與首頁不同', function() {
+
+        let errFooter = 'the cover section should have no footer'
+        let errHeader = 'the cover section should have no header'
+        let nsW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        let relBase = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+
+        //patchPart: 改寫 docx 之一個部件
+        let patchPart = (u8, name, fn) => {
+            let z = unzipSync(u8)
+            z[name] = strToU8(fn(strFromU8(z[name])))
+            return zipSync(z)
+        }
+        //addPPr: 於樣式之 pPr 加入內容(置於 widowControl 之後, 維持子元素順序)
+        let addPPr = (u8, id, xml) => patchPart(u8, 'word/styles.xml', (s) => {
+            let re = new RegExp(`(<w:style\\b[^>]*w:styleId="${id}"[^>]*>(?:(?!</w:style>)[\\s\\S])*?<w:pPr>(?:<w:widowControl\\b[^>]*/>)?)`)
+            assert.strict.equal(re.test(s), true, id)
+            return s.replace(re, `$1${xml}`)
+        })
+        let bdr = (side, val = 'single') => `<w:pBdr><w:${side} w:val="${val}" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>`
+
+        //addCover: 模擬 Word 存檔時替封面節補上頁首頁尾參照與部件; bodies 之鍵為 header、footer, 值為部件內容
+        let addCover = (u8, bodies, opt = {}) => {
+            let z = unzipSync(u8)
+            let rels = strFromU8(z['word/_rels/document.xml.rels'])
+            let refs = ''
+            for (let [kind, x] of Object.entries(bodies)) {
+                let id = `rIdT_${kind}${opt.sfx || ''}`
+                let name = `${kind}T${opt.sfx || ''}.xml`
+                let tag = kind === 'header' ? 'w:hdr' : 'w:ftr'
+                z[`word/${name}`] = strToU8(`<${tag} ${nsW}>${x}</${tag}>`)
+                if (opt.noRel !== true) {
+                    rels = rels.replace('</Relationships>', `<Relationship Id="${id}" Type="${relBase}/${kind}" Target="${opt.target || name}"${opt.attr || ''}/></Relationships>`)
+                }
+                refs += `<w:${kind}Reference w:type="${opt.type || 'default'}"${opt.noId ? '' : ` r:id="${id}"`}/>`
+            }
+            z['word/_rels/document.xml.rels'] = strToU8(rels)
+            z['word/document.xml'] = strToU8(strFromU8(z['word/document.xml']).replace(/<w:sectPr\b[^>]*>/, `$&${refs}`))
+            return zipSync(z)
+        }
+
+        let r = prepDocxToc(buildDocx(cover() + bodyStd))
+        let u8Word = simulateWordToc(r.u8, r.info)
+        let errsOf = (u8) => checkDocxToc(u8, r.info).errs
+        let pp = (pPr, inner = '') => `<w:p><w:pPr>${pPr}</w:pPr>${inner}</w:p>`
+        let rn = (x) => `<w:p><w:r>${x}</w:r></w:p>`
+        //a6、a4 為 temp.docx 之 header、footer 樣式(無框線), a 為預設段落樣式
+        let empty = '<w:p/>'
+
+        it('封面節有參照而部件皆不畫出東西者相符: 空段落、header與footer樣式之空段落、空白文字、段落標記之底色、白色或無色底色、明示無框線', function() {
+            for (let x of [
+                empty,
+                pp('<w:pStyle w:val="a6"/>'),
+                pp('<w:pStyle w:val="a4"/><w:spacing w:before="120"/>'),
+                rn('<w:t xml:space="preserve">  </w:t>'),
+                pp('<w:rPr><w:shd w:val="clear" w:color="auto" w:fill="FF0000"/></w:rPr>'),
+                pp('<w:shd w:val="clear" w:color="auto" w:fill="auto"/>'),
+                pp('<w:shd w:val="clear" w:color="auto" w:fill="ffffff"/>'),
+                pp('<w:shd w:val="nil"/>'),
+                pp(bdr('bottom', 'nil')),
+                pp(bdr('top', 'none')),
+                pp('<w:numPr><w:numId w:val="0"/></w:numPr>'),
+                '<w:p><w:r><w:tab/></w:r></w:p>',
+                '<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="4153"/></w:tabs></w:pPr></w:p>',
+                rn('<w:rPr><w:u w:val="none"/></w:rPr><w:tab/>'),
+                rn('<w:rPr><w:u w:val="single"/></w:rPr>'),
+                pp('<w:rPr><w:u w:val="single"/></w:rPr>'),
+            ]) {
+                assert.strict.deepEqual(errsOf(addCover(u8Word, { header: x, footer: x })), [], x)
+            }
+        })
+
+        it('部件有文字: 頁尾沿用原訊息, 頁首為對應訊息', function() {
+            let t = rn('<w:t>機密</w:t>')
+            assert.strict.deepEqual(errsOf(addCover(u8Word, { footer: t })), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, { header: t })), [errHeader])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, { header: t, footer: t })), [errFooter, errHeader])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, { header: empty, footer: t })), [errFooter])
+        })
+
+        it('部件只有欄位(含PAGE)、圖形、表格、底線、編號、框線或底色者不符', function() {
+            for (let x of [
+                '<w:p><w:fldSimple w:instr=" PAGE "/></w:p>',
+                rn('<w:fldChar w:fldCharType="begin"/>'),
+                rn('<w:instrText xml:space="preserve"> PAGE </w:instrText>'),
+                rn('<w:delText>x</w:delText>'),
+                rn('<w:drawing/>'),
+                rn('<w:pict/>'),
+                rn('<w:object/>'),
+                rn('<w:sym w:font="Wingdings" w:char="F0FC"/>'),
+                rn('<w:contentPart r:id="rId1"/>'),
+                '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>',
+                '<w:altChunk r:id="rId1"/>',
+                '<w:p><mc:AlternateContent/></w:p>',
+                '<w:p><m:oMath/></w:p>',
+                rn('<w:rPr><w:u w:val="single"/></w:rPr><w:tab/>'),
+                rn('<w:rPr><w:u w:val="double" w:color="auto"/></w:rPr><w:t xml:space="preserve">   </w:t>'),
+                rn('<w:rPr><w:u w:val="single"/></w:rPr><w:ptab w:alignment="right" w:leader="none" w:relativeTo="margin"/>'),
+                pp('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>'),
+                ...['top', 'left', 'bottom', 'right', 'between', 'bar'].map((s) => pp(bdr(s))),
+                pp('<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>'),
+                pp('<w:shd w:val="pct25" w:color="000000" w:fill="auto"/>'),
+                //逐邊判定: 第1個子元素明示無框線, 其後之邊有框線
+                pp('<w:pBdr><w:top w:val="nil"/><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>'),
+            ]) {
+                assert.strict.deepEqual(errsOf(addCover(u8Word, { footer: x })), [errFooter], x)
+                assert.strict.deepEqual(errsOf(addCover(u8Word, { header: x })), [errHeader], x)
+            }
+        })
+
+        it('框線與編號依段落樣式鏈與文件預設判定, 直接格式優先', function() {
+            let u8Hdr = addPPr(u8Word, 'a6', bdr('bottom'))
+            assert.strict.deepEqual(errsOf(addCover(u8Hdr, { header: pp('<w:pStyle w:val="a6"/>') })), [errHeader])
+            assert.strict.deepEqual(errsOf(addCover(u8Hdr, { header: pp(`<w:pStyle w:val="a6"/>${bdr('bottom', 'nil')}`) })), [])
+            assert.strict.deepEqual(errsOf(addCover(u8Hdr, { header: empty })), [])
+            //basedOn 鏈
+            let u8Based = patchPart(u8Hdr, 'word/styles.xml', (s) => s.replace('</w:styles>', '<w:style w:type="paragraph" w:styleId="myHdr"><w:name w:val="my header"/><w:basedOn w:val="a6"/></w:style></w:styles>'))
+            assert.strict.deepEqual(errsOf(addCover(u8Based, { footer: pp('<w:pStyle w:val="myHdr"/>') })), [errFooter])
+            //樣式互為 basedOn 時不無窮遞迴
+            let u8Loop = patchPart(u8Word, 'word/styles.xml', (s) => s.replace('</w:styles>', '<w:style w:type="paragraph" w:styleId="la"><w:name w:val="la"/><w:basedOn w:val="lb"/></w:style><w:style w:type="paragraph" w:styleId="lb"><w:name w:val="lb"/><w:basedOn w:val="la"/></w:style></w:styles>'))
+            assert.strict.deepEqual(errsOf(addCover(u8Loop, { footer: pp('<w:pStyle w:val="la"/>') })), [])
+            //未指定樣式者依預設段落樣式
+            let u8Def = addPPr(u8Word, 'a', bdr('top'))
+            assert.strict.deepEqual(errsOf(addCover(u8Def, { footer: empty })), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Def, { footer: pp(bdr('top', 'nil')) })), [])
+            //文件預設
+            let u8Doc = patchPart(u8Word, 'word/styles.xml', (s) => s.replace(/<w:pPrDefault\/>/, `<w:pPrDefault><w:pPr>${bdr('left')}</w:pPr></w:pPrDefault>`))
+            assert.strict.deepEqual(errsOf(addCover(u8Doc, { footer: empty })), [errFooter])
+            //樣式之編號
+            let u8Num = addPPr(u8Word, 'a6', '<w:numPr><w:numId w:val="2"/></w:numPr>')
+            assert.strict.deepEqual(errsOf(addCover(u8Num, { header: pp('<w:pStyle w:val="a6"/>') })), [errHeader])
+            assert.strict.deepEqual(errsOf(addCover(u8Num, { header: pp('<w:pStyle w:val="a6"/><w:numPr><w:numId w:val="0"/></w:numPr>') })), [])
+        })
+
+        it('封面節之每一個參照皆核對: 僅第2個(even)參照所指部件有內容亦不符', function() {
+            for (let [kind, err] of [['footer', errFooter], ['header', errHeader]]) {
+                let u8 = addCover(addCover(u8Word, { [kind]: rn('<w:t>機密</w:t>') }, { sfx: '2', type: 'even' }), { [kind]: empty })
+                assert.strict.deepEqual(errsOf(u8), [err])
+            }
+        })
+
+        it('樣式鏈沿 basedOn 至多追 20 層祖先, 超過者不追', function() {
+            let chain = (k) => Array.from({ length: 22 }, (_, i) => `<w:style w:type="paragraph" w:styleId="c${i}"><w:name w:val="c${i}"/>${i < 21 ? `<w:basedOn w:val="c${i + 1}"/>` : ''}${i === k ? `<w:pPr>${bdr('top')}</w:pPr>` : ''}</w:style>`).join('')
+            let errsAt = (k) => errsOf(addCover(patchPart(u8Word, 'word/styles.xml', (s) => s.replace('</w:styles>', `${chain(k)}</w:styles>`)), { footer: pp('<w:pStyle w:val="c0"/>') }))
+            assert.strict.deepEqual(errsAt(20), [errFooter])
+            assert.strict.deepEqual(errsAt(21), [])
+        })
+
+        it('參照指向不存在之部件、外部目標、無對應關聯或無r:id者無從確認, 不符; 目標為絕對路徑者照常解析', function() {
+            let footer = { footer: empty }
+            //無r:id者不得落到任一關聯(即使有Id為x、true、undefined之關聯指向空部件)
+            let u8Ids = patchPart(addCover(u8Word, footer, { noId: true }), 'word/_rels/document.xml.rels', (s) => s.replace('</Relationships>', `${['x', 'true', 'undefined'].map((id) => `<Relationship Id="${id}" Type="${relBase}/footer" Target="footerT.xml"/>`).join('')}</Relationships>`))
+            assert.strict.deepEqual(errsOf(u8Ids), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, footer, { target: 'missing.xml' })), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, footer, { attr: ' TargetMode="External"' })), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, footer, { noRel: true })), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, footer, { noId: true })), [errFooter])
+            assert.strict.deepEqual(errsOf(addCover(u8Word, footer, { target: '/word/footerT.xml' })), [])
+        })
+
+        //sectWith: 模板之最後分節設定, 依 fn 改寫
+        let sectWith = (fn) => fn(getSectFinal())
+        let titlePg = (s) => s.replace('<w:docGrid', '<w:titlePg/><w:docGrid')
+        let bodySect = (r2) => r2.sects[r2.sects.length - 1]
+
+        it('首頁不同(titlePg): 有default之頁首或頁尾時自正文節移除, 僅首頁專用者保留', function() {
+            let footer = prep(cover() + bodyStd, {}, { sect: sectWith(titlePg) })
+            assert.strict.equal(footer.sects.some((s) => s.includes('<w:titlePg')), false)
+            //移除後分節設定只含元素, 無殘留文字
+            assert.strict.equal(bodySect(footer).replace(/<[^>]*>/g, ''), '')
+            let header = prep(cover() + bodyStd, {}, { sect: sectWith((s) => titlePg(s).replace('<w:footerReference', '<w:headerReference')) })
+            assert.strict.equal(header.sects.some((s) => s.includes('<w:titlePg')), false)
+            let noCover = prep(bodyStd, {}, { sect: sectWith(titlePg) })
+            assert.strict.equal(noCover.sects.some((s) => s.includes('<w:titlePg')), false)
+            let firstOnly = prep(cover() + bodyStd, {}, { sect: sectWith((s) => titlePg(s).replace('w:type="default"', 'w:type="first"')) })
+            assert.strict.equal(bodySect(firstOnly).includes('<w:titlePg/>'), true)
+            let noPageNumbers = prep(cover() + bodyStd, { pageNumbers: false }, { sect: sectWith(titlePg) })
+            assert.strict.deepEqual(noPageNumbers.sects, [sectWith(titlePg)])
+        })
+
+        //prepStyled: 以改寫樣式後之 docx 執行 prepDocxToc
+        let prepStyled = (bodyXml, styles, fixtureOpt, opt) => {
+            let u8 = buildDocx(bodyXml, fixtureOpt)
+            for (let [id, xml] of styles) {
+                u8 = addPPr(u8, id, xml)
+            }
+            return prepDocxToc(u8, opt)
+        }
+        let coverRefs = (u8) => (readPart(u8, 'word/document.xml').match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/)[0].match(/<w:(?:header|footer)Reference\b[^>]*\/>/g) || [])
+        let newParts = (u8) => Object.keys(unzipSync(u8)).filter((k) => k.includes('wmdcover'))
+
+        it('header或footer樣式畫框線或底色時: 封面節指定不畫任何東西之頁首頁尾(6個參照、2個部件並登錄關聯與內容型別), 核對通過', function() {
+            for (let styles of [
+                [['a6', bdr('bottom')]],
+                [['a4', '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>']],
+                [['a6', bdr('bottom')], ['a4', bdr('top')]],
+            ]) {
+                let r2 = prepStyled(cover() + bodyStd, styles)
+                let refs = coverRefs(r2.u8)
+                assert.strict.deepEqual(refs.map((v) => v.replace(/<w:(\w+)Reference w:type="(\w+)" r:id="([^"]+)"\/>/, '$1 $2 $3')), ['header default rIdWmdCover_header', 'header even rIdWmdCover_header', 'header first rIdWmdCover_header', 'footer default rIdWmdCover_footer', 'footer even rIdWmdCover_footer', 'footer first rIdWmdCover_footer'])
+                assert.strict.deepEqual(newParts(r2.u8), ['word/header_wmdcover.xml', 'word/footer_wmdcover.xml'])
+                let rels = readPart(r2.u8, 'word/_rels/document.xml.rels')
+                let types = readPart(r2.u8, '[Content_Types].xml')
+                for (let kind of ['header', 'footer']) {
+                    assert.strict.equal(rels.includes(`<Relationship Id="rIdWmdCover_${kind}" Type="${relBase}/${kind}" Target="${kind}_wmdcover.xml"/>`), true, rels)
+                    assert.strict.equal(types.includes(`<Override PartName="/word/${kind}_wmdcover.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`), true, types)
+                    let part = readPart(r2.u8, `word/${kind}_wmdcover.xml`)
+                    assert.strict.deepEqual(checkXml(part), [])
+                    //部件與封面節設定只含元素, 無文字節點
+                    assert.strict.equal(part.replace(/<[^>]*>/g, ''), '')
+                    assert.strict.equal(readPart(r2.u8, 'word/document.xml').match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/)[0].replace(/<[^>]*>/g, ''), '')
+                    for (let side of ['top', 'left', 'bottom', 'right', 'between', 'bar']) {
+                        assert.strict.equal(part.includes(`<w:${side} w:val="nil"/>`), true, side)
+                    }
+                    assert.strict.equal(part.includes('<w:pStyle '), false)
+                }
+                assert.strict.deepEqual(checkXml(readPart(r2.u8, 'word/document.xml')), [])
+                assert.strict.deepEqual(checkDocxToc(simulateWordToc(r2.u8, r2.info), r2.info).errs, [])
+            }
+        })
+
+        it('header與footer樣式皆不畫框線底色(temp.docx)、無封面、不重編頁碼或模板無頁首頁尾時, 不另給封面節頁首頁尾', function() {
+            let styled = [['a6', bdr('bottom')]]
+            let noRefs = sectWith((s) => s.replace(/<w:footerReference\b[^>]*\/>/, ''))
+            for (let r2 of [
+                prepStyled(cover() + bodyStd, []),
+                prepStyled(bodyStd, styled),
+                prepStyled(cover() + bodyStd, styled, undefined, { pageNumbers: false }),
+                prepStyled(cover() + bodyStd, styled, { sect: noRefs }),
+            ]) {
+                assert.strict.deepEqual(newParts(r2.u8), [])
+                assert.strict.equal(readPart(r2.u8, 'word/_rels/document.xml.rels').includes('rIdWmdCover'), false)
+                assert.strict.equal(readPart(r2.u8, '[Content_Types].xml').includes('wmdcover'), false)
+            }
+        })
+
+        it('模板沒有header與footer樣式時, 依預設段落樣式判定是否另給封面節頁首頁尾', function() {
+            let drop = (u8) => patchPart(u8, 'word/styles.xml', (s) => s.replace(/<w:style\b[^>]*w:styleId="a[46]"[^>]*>[\s\S]*?<\/w:style>/g, ''))
+            let u8 = drop(buildDocx(cover() + bodyStd))
+            assert.strict.equal(readPart(u8, 'word/styles.xml').includes('<w:name w:val="header"/>'), false)
+            assert.strict.deepEqual(newParts(prepDocxToc(u8).u8), [])
+            assert.strict.deepEqual(newParts(prepDocxToc(drop(addPPr(buildDocx(cover() + bodyStd), 'a', bdr('bottom')))).u8), ['word/header_wmdcover.xml', 'word/footer_wmdcover.xml'])
         })
 
     })

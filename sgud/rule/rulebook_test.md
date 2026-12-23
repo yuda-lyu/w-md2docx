@@ -7,7 +7,7 @@
 - 規則:mocha `--parallel` 之不同檔不得同時驅動 Word.凡實際啟動 Word 之測試(經 w-html2docx 轉檔、經 `addDocxToc` 或 `execPs(psScript)` 更新欄位、`getFigurePages`〔`figurePages.vbs`〕量頁碼)一律置於 `test/unit-cvMdToDocx.test.mjs`,同檔依序;其他測試檔以假轉檔器(`runWithFakeHtml2docx`)、`simulateWordToc`、未註冊之 COM 類別或「於啟動 Word 前即 reject 之輸入」代之.新增之 Word 測試不論長短皆併入該檔.
 - why:本套件之 `runExclusive` 只在同一行程內排隊.不同行程同時驅動 Word 會互相破壞:w-html2docx 之轉檔器以 win32com `Dispatch` 連上他行程已啟動之 Word,轉畢 `Quit` 而關閉對方之文件(2026-11-10 md407 實測:轉檔期間無新 WINWORD、轉畢對方 WINWORD 消失).實測兩行程(`addDocxToc` 與 `cvMdToDocx`)同時起跑、`addDocxToc` 晚 1.5 s 者主 repo(w-html2docx 1.0.51)與副本(1.0.50)各 2/2 兩邊皆失敗(`addDocxToc`:`update failed: 不可在值為 Null 的運算式上呼叫方法` 且 `wmd2docx_toc_*_in.docx` 被鎖而殘留於系統暫存夾;轉檔:`AttributeError: Open.Range`),依序各 0/2.過去另見 `com_error -2147418111 接收者已拒絕這個呼叫`、`-2147023174 RPC 伺服器無法使用`,失敗後可遺留 WINWORD 與開啟中之文件(鎖住 `test/_tmp` 與 `src/templates/~$mp.docx`).原 `unit-addDocxToc`〈Word更新〉為「短時間、維持現狀」之例外,2026-11-10 全庫連動跟跑時實際發生(3/3 輪紅),md407 移入本檔.
 - 盤點:Grep `hasWord\(\)|addDocxToc\(|execPs\(psScript|cvMdToDocx\(|WHtml2docx\(|getFigurePages\(|cvMdTo\(` `test/*.test.mjs`,逐處判是否實際啟動 Word(假轉檔器之子行程內者、於 Word 前 reject 者〔輸入檢查、2 GiB、無標題 skip、前提不符〕、`psScript` 換為未註冊類別者、打假服務者不算).
-- 站點全集(2026-11-10):實際啟動 Word 者皆在 `test/unit-cvMdToDocx.test.mjs`——〈實轉〉、〈addDocxToc Word更新〉、〈圖片內嵌於docx〉、〈轉檔器取得失敗與預設模板查找失敗之訊息〉之「給fpInTemp時…有Word則轉檔成功」.不啟動 Word 者:`unit-addDocxToc`(輸入檢查、2 GiB、無標題、前提不符;Word 無法啟動案用 `Md2docxNoSuchApp.Application`)、`unit-cvMdTo`/`unit-cvMdToDocxImg`/`api-rmApiServer`(假轉檔器,toc 案皆無標題 skip)、`api-rmApiClient`(docx 請求皆打假服務)、`unit-docxToc`(`simulateWordToc`)、`unit-docxKeep`、`unit-utils`.
+- 站點全集(2026-11-10):實際啟動 Word 者皆在 `test/unit-cvMdToDocx.test.mjs`——〈實轉〉、〈addDocxToc Word更新〉、〈圖片內嵌於docx〉、〈轉檔器取得失敗與預設模板查找失敗之訊息〉之「給fpInTemp時…有Word則轉檔成功」、〈封面無頁首頁尾與頁碼〉(mt354).不啟動 Word 者:`unit-addDocxToc`(輸入檢查、2 GiB、無標題、前提不符;Word 無法啟動案用 `Md2docxNoSuchApp.Application`)、`unit-cvMdTo`/`unit-cvMdToDocxImg`/`api-rmApiServer`(假轉檔器,toc 案皆無標題 skip)、`api-rmApiClient`(docx 請求皆打假服務)、`unit-docxToc`(`simulateWordToc`)、`unit-docxKeep`、`unit-utils`.
 - 判準:上列 Grep 之每一處,實際啟動 Word 者所在檔為 `unit-cvMdToDocx.test.mjs`;否則為違規.
 - 共用夾具:`addDocxToc` 之測試夾具與檢查函數(`bodyWord`、`sha`、`nTmpToc`、`snapPs1`)只定義於 `test/tools/tocFixture.mjs`,`unit-addDocxToc` 與 `unit-cvMdToDocx` 共用.
 - 測試分層:`unit-` 前綴含真 Word 者沿用既有慣例(`hasWord()` 守門).
@@ -31,7 +31,8 @@
 | `src/utils.mjs` | `unit-utils`、`unit-cvMdTo`、`unit-cvMdToDocx`、`unit-addDocxToc`、`api-rmApiServer`、`api-rmApiClient` |
 | `src/cvMdToDocx.mjs` | `unit-cvMdToDocx`、`unit-cvMdToDocxImg`、`unit-cvMdTo`、`api-rmApiServer` |
 | `src/cvMdTo.mjs` | `unit-cvMdTo`、`unit-cvMdToDocx`、`api-rmApiServer`、`api-rmApiClient` |
-| `src/addDocxToc.mjs`、`docxToc.mjs` | `unit-addDocxToc`、`unit-docxToc`、`unit-cvMdToDocx`(含 R-AV-1 之 PowerShell 腳本案、R-TPL-1 之真 Word 案) |
+| `src/addDocxToc.mjs`、`docxToc.mjs` | `unit-addDocxToc`、`unit-docxToc`、`unit-cvMdToDocx`(含 R-AV-1 之 PowerShell 腳本案、R-TPL-1 與 R-TPL-2 之真 Word 案) |
+| `test/tools/hfFixture.mjs`、`wordPdf.mjs` | `unit-cvMdToDocx`〈封面無頁首頁尾與頁碼〉 |
 | `src/templates/*`(模板)、`src/rmApiServer.mjs` 之 `templateDef` | `unit-docxToc`、`unit-cvMdToDocx`(真 Word,R-TPL-1)、`api-rmApiServer`、`api-rmApiClient`,以及凡以模板為 fixture 者(`test/tools/docxFixture.mjs`、圖高/行格線案) |
 | `src/docxKeep.mjs`、`docxXml.mjs` | `unit-docxKeep`、`unit-cvMdToDocx` |
 | `src/rmApiServer.mjs`、`rmApiClient.mjs` | `api-rmApiServer`、`api-rmApiClient` |

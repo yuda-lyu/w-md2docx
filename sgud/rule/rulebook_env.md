@@ -27,4 +27,13 @@
 - 盤點:Grep `titleStyle|headStyles` `src/`;`ls src/templates`(只有 `temp.docx`);Grep 模板外之 `\.docx` 範例路徑(`README.md`、`g.mjs`、`src/` JSDoc、`test/`)皆為 `temp.docx`.
 - 站點全集:`src/docxToc.mjs:17`(`tocDef.titleStyle`)、`:20`(`headStyles`)、`:349-355`(模板無該樣式時另建並於呼叫端指定時提示)、`src/addDocxToc.mjs:170`(JSDoc)、`src/rmApiServer.mjs:108,160`(`templateDef`)、`src/cvMdToDocx.mjs:47,112`(舉例)、`README.md`(範例、〈Templates〉、〈Breaking changes〉8、9)、`g.mjs:12`.
 - 測試:`test/unit-docxToc.test.mjs`〈未給titleStyle(temp.docx與內建模板)〉〈模板只有舊名樣式…〉〈temp.docx(本套件所附之中性模板)〉(自訂段落樣式清單、樣式 id 前綴、參照皆有對應、文件屬性與附加模板為空、A4/邊界/行格線、預設名稱不為「目錄標題」);`test/unit-cvMdToDocx.test.mjs`〈toc:true且未給titleStyle(temp.docx)〉〈…(模板只有舊名樣式)〉(真 Word:三目錄標題之樣式名稱、模板全部樣式名稱經轉檔後原名保留、樣式 id 前綴;衍生模板於 `test/_tmp`);`test/api-rmApiServer.test.mjs`、`test/api-rmApiClient.test.mjs`(模板清單只有 `temp.docx`).
-- 限制:w-html2docx 內建模板含頁首頁尾,其上 `toc: true` 於真 Word 被拒(`TOC check failed (1): the cover section should have no footer`),修改前即存在、與樣式名稱無關,範圍外未修,見〈已知限制〉;故真 Word 之測試用 `temp.docx` 與其衍生模板.
+- 限制(2026-12-22 原載 → 改為):原載「w-html2docx 內建模板含頁首頁尾,其上 `toc: true` 於真 Word 被拒,範圍外未修」→ 改為已解除(R-TPL-2);本條之樣式名稱案仍以 `temp.docx` 與其衍生模板驗(內建模板無報告樣式).
+
+### R-TPL-2 不論模板之頁首頁尾形狀,封面頁不顯示頁首頁尾與頁碼,目錄自 I、正文自 1(mt354,2026-12-22)
+
+- 規則(`src/docxToc.mjs`):
+  1. `checkDocxToc` 對封面節之每一個 `headerReference`/`footerReference` 依**所指部件是否畫出東西**判定(`partDraws`:文字、刪除文字、欄位、圖形、物件、符號、表格、altChunk、mc:AlternateContent、oMath、直接格式之底線定位字元或空白、編號、段落框線、底色;段落屬性依直接格式 → 段落樣式鏈〔沿 basedOn 至多追 20 層祖先,同大綱階層之上限,防循環〕→ 文件預設),不以有無參照判定;部件查無、外部目標或無 r:id 者視為不符.Word 存檔時會自行替封面節補參照(實測:w-html2docx 內建模板轉出者 6 個參照,所指為空段落部件).
+  2. 正文節(最後分節)之 `titlePg` 於原分節有 `default` 之頁首或頁尾參照時移除(首頁不同原為封面而設);只有首頁專用者保留.
+  3. 有封面、原分節有頁首頁尾參照、且 `header` 或 `footer` 樣式(含 basedOn、文件預設)畫框線/底色/編號時,`prepDocxToc` 給封面節 6 個參照指向兩個空白部件(`word/header_wmdcover.xml`、`footer_wmdcover.xml`,段落明示 nil 框線);其餘情形(含 `temp.docx`)不加任何部件,輸出逐位元組同改前.
+- 站點全集:`src/docxToc.mjs` 之 `styleInfo`(`chainOf`)、`pDraws`、`partDraws`、`relPart`、`addBlankHf`、`prepDocxToc`(pageNumbers 分支)、`checkDocxToc`(分節核對).
+- 測試:`test/unit-docxToc.test.mjs`〈封面節之頁首頁尾與首頁不同〉(部件各種畫法、樣式鏈、無法解析、titlePg、空白部件);`test/unit-cvMdToDocx.test.mjs`〈封面無頁首頁尾與頁碼〉(真 Word+pdftotext 逐頁取字:內建模板、內建模板 header 樣式框線、titlePg、奇偶頁、無頁首頁尾;衍生模板以 `test/tools/hfFixture.mjs`,版面以 `test/tools/wordPdf.mjs`).

@@ -45,7 +45,7 @@
     
     <section>
         <article>
-            <pre class="prettyprint source linenums"><code>import { unzipSync, strFromU8 } from 'fflate'
+            <pre class="prettyprint source linenums"><code>import { unzipSync, strFromU8, strToU8 } from 'fflate'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
@@ -137,7 +137,7 @@ function normTocOpt(opt = {}) {
 }
 
 
-//styleInfo: 樣式表之查詢(依名稱取編號、段落樣式之大綱階層含 basedOn 鏈、預設段落樣式)
+//styleInfo: 樣式表之查詢(依名稱取編號、段落樣式之大綱階層含 basedOn 鏈、預設段落樣式、段落屬性之繼承鏈)
 function styleInfo(sty) {
     let list = []
     for (let m of sty.matchAll(/&lt;w:style\b([^>]*)>([\s\S]*?)&lt;\/w:style>/g)) {
@@ -150,6 +150,7 @@ function styleInfo(sty) {
             name: unesc((body.match(/&lt;w:name w:val="([^"]+)"\/>/) || [])[1] || ''),
             ol: (body.match(/&lt;w:outlineLvl w:val="(\d)"\/>/) || [])[1],
             based: (body.match(/&lt;w:basedOn w:val="([^"]+)"\/>/) || [])[1],
+            pPr: (body.match(/&lt;w:pPr>[\s\S]*?&lt;\/w:pPr>/) || [''])[0],
         })
     }
     let byId = {}
@@ -165,7 +166,91 @@ function styleInfo(sty) {
     }
     let idOf = (name) => (list.find((s) => s.type === 'paragraph' &amp;&amp; s.name === name) || {}).id
     let defId = (list.find((s) => s.type === 'paragraph' &amp;&amp; s.isDef) || {}).id || ''
-    return { olOf, idOf, defId }
+    //chainOf: 段落屬性之繼承鏈(由近而遠: 該樣式、其 basedOn、文件預設)
+    let pPrDef = (sty.match(/&lt;w:pPrDefault>[\s\S]*?&lt;\/w:pPrDefault>/) || [''])[0]
+    let chainOf = (id, n = 0) => {
+        let s = byId[id]
+        if (!s || n > 20) {
+            return [pPrDef]
+        }
+        return [s.pPr, ...chainOf(s.based, n + 1)]
+    }
+    return { olOf, idOf, defId, chainOf }
+}
+
+
+//pDraws: 無內容之段落是否仍畫出東西(框線、底色、編號); pPrs 為段落屬性之繼承鏈(直接格式在前), 同一項目以最近者為準
+function pDraws(pPrs) {
+    //段落標記之字元格式(rPr)內之設定只及於段落標記, 不計
+    let own = pPrs.map((x) => x.replace(/&lt;w:rPr>[\s\S]*?&lt;\/w:rPr>/g, ''))
+    let near = (re) => {
+        for (let x of own) {
+            let m = x.match(re)
+            if (m) {
+                return m[1]
+            }
+        }
+        return ''
+    }
+    let line = ['top', 'left', 'bottom', 'right', 'between', 'bar'].some((side) => !['', 'nil', 'none'].includes(near(new RegExp(`&lt;w:pBdr>(?:(?!&lt;/w:pBdr>)[\\s\\S])*?&lt;w:${side}\\b[^>]*w:val="([^"]+)"`))))
+    let shd = near(/(&lt;w:shd\b[^>]*\/>)/)
+    let fill = (shd.match(/w:fill="([^"]+)"/) || [])[1] || 'auto'
+    let pattern = (shd.match(/w:val="([^"]+)"/) || [])[1] || 'clear'
+    let numId = near(/&lt;w:numId w:val="(\d+)"\/>/)
+    return line || !['AUTO', 'FFFFFF'].includes(fill.toUpperCase()) || !['clear', 'nil'].includes(pattern) || !['', '0'].includes(numId)
+}
+
+
+//partDraws: 頁首頁尾部件是否畫出任何東西(文字、欄位、圖形、表格、底線、編號、框線或底色)
+function partDraws(x, si) {
+    if (/&lt;w:(?:delText|fldChar|fldSimple|instrText|drawing|pict|object|sym|contentPart|tbl|altChunk)\b|&lt;mc:AlternateContent\b|&lt;m:oMath\b/.test(x)) {
+        return true
+    }
+    if (textOf(x).trim() !== '') {
+        return true
+    }
+    //底線之定位字元或空白會畫出橫線
+    if ((x.match(/&lt;w:r\b[^>]*>[\s\S]*?&lt;\/w:r>/g) || []).some((r) => /&lt;w:u\b[^>]*w:val="(?!none")/.test(r) &amp;&amp; /&lt;w:(?:tab|ptab|t)\b/.test(r))) {
+        return true
+    }
+    return scanParas(x).some((p) => {
+        let pPr = pPrOf(p.xml)
+        let id = (pPr.match(/&lt;w:pStyle w:val="([^"]+)"\/>/) || [])[1] || si.defId
+        return pDraws([pPr, ...si.chainOf(id)])
+    })
+}
+
+
+//relPart: 依 document.xml 之關聯檔取關聯編號所指部件於 docx 內之路徑, 查無或為外部者回傳空字串
+function relPart(rels, id) {
+    let r = (rels.match(new RegExp(`&lt;Relationship\\b[^>]*\\sId="${escRe(id)}"[^>]*>`)) || [''])[0]
+    let t = (r.match(/\sTarget="([^"]+)"/) || [])[1]
+    if (!t || /\sTargetMode="External"/.test(r)) {
+        return ''
+    }
+    return t.startsWith('/') ? t.slice(1) : `word/${t}`
+}
+
+
+//addBlankHf: 於 z 內新增不畫任何東西之頁首與頁尾部件, 回傳指定三種頁(default、even、first)之分節參照
+function addBlankHf(z) {
+    let rels = strFromU8(z['word/_rels/document.xml.rels'])
+    let types = strFromU8(z['[Content_Types].xml'])
+    let pBdr = ['top', 'left', 'bottom', 'right', 'between', 'bar'].map((side) => `&lt;w:${side} w:val="nil"/>`).join('')
+    //不指定段落樣式(即不套用 header/footer 樣式), 並以直接格式取消預設段落樣式可能帶有之編號、框線與底色
+    let para = `&lt;w:p>&lt;w:pPr>&lt;w:numPr>&lt;w:numId w:val="0"/>&lt;/w:numPr>&lt;w:pBdr>${pBdr}&lt;/w:pBdr>&lt;w:shd w:val="clear" w:color="auto" w:fill="auto"/>&lt;/w:pPr>&lt;/w:p>`
+    let refs = ''
+    for (let [kind, tag] of [['header', 'hdr'], ['footer', 'ftr']]) {
+        let name = `${kind}_wmdcover.xml`
+        let id = `rIdWmdCover_${kind}`
+        z[`word/${name}`] = strToU8(`&lt;?xml version="1.0" encoding="UTF-8" standalone="yes"?>&lt;w:${tag} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${para}&lt;/w:${tag}>`)
+        rels = rels.replace('&lt;/Relationships>', `&lt;Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}" Target="${name}"/>&lt;/Relationships>`)
+        types = types.replace('&lt;/Types>', `&lt;Override PartName="/word/${name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>&lt;/Types>`)
+        refs += ['default', 'even', 'first'].map((t) => `&lt;w:${kind}Reference w:type="${t}" r:id="${id}"/>`).join('')
+    }
+    z['word/_rels/document.xml.rels'] = strToU8(rels)
+    z['[Content_Types].xml'] = strToU8(types)
+    return refs
 }
 
 
@@ -262,7 +347,8 @@ function dropLeadBreak(p) {
  *
  * 處理內容：圖名與表名之編號改為SEQ欄位、標題粗體改由段落樣式提供、目錄來源段落(列入目錄之標題、圖名、表名)設為段落內不分頁(keepLines)、圖名表名與其圖表同頁(keepWithObject)、於正文第1個標題前插入目錄與圖目錄、表目錄之欄位(無圖名或表名時不列該目錄)、分節與頁碼、目錄項目之樣式。目錄之內容與頁碼須再交Word更新。
  *
- * 分節(pageNumbers為true)：第1個標題前有內容(含文字或圖片之段落、表格)者視為有封面，分為封面(無頁碼)、前置章節與目錄(大寫羅馬數字自I起)、正文(自1起)共3節；無封面者不建封面節，分為2節，以免多出空白首頁。
+ * 分節(pageNumbers為true)：第1個標題前有內容(含文字或圖片之段落、表格)者視為有封面，分為封面(無頁首頁尾與頁碼)、前置章節與目錄(大寫羅馬數字自I起)、正文(自1起)共3節；無封面者不建封面節，分為2節，以免多出空白首頁。
+ * 模板之「首頁不同」(titlePg)於有預設(default)之頁首頁尾時自正文節移除，使正文首頁顯示頁碼1；模板之header或footer樣式畫框線或底色者，另給封面節不畫任何東西之頁首頁尾，免得Word自行補上之部件使封面出現橫線。
  *
  * 圖名、表名以段首「標籤＋編號＋空白」判斷；段首為標籤與編號但其後非空白者(如「圖1：名稱」)不視為圖名表名，以warns提示筆數與前3例。目錄項目之字型沿用正文第1個標題之文字段字型，查無則沿用模板預設。
  *
@@ -443,10 +529,21 @@ function prepDocxToc(u8, opt = {}) {
         if (!/&lt;w:footerReference\b/.test(refs)) {
             warns.push('the document has no footer, so the page numbers are not shown')
         }
-        //sectPr 子元素順序: headerReference, footerReference, …, pgSz, pgMar, …, pgNumType, cols, …, docGrid
-        let sect1 = `&lt;w:sectPr>${part('pgSz')}${part('pgMar')}${part('cols')}${part('docGrid')}&lt;/w:sectPr>`
+        //封面節未指定頁首頁尾時, Word 存檔時可能自行替它補上以 header/footer 樣式之空段落部件(w-html2docx 內建模板轉出者即如此);
+        //該二樣式畫框線或底色時封面即出現橫線, 故此時明確給封面節不畫任何東西之頁首頁尾
+        let covRefs = ''
+        if (hasCover &amp;&amp; refs !== '' &amp;&amp; ['header', 'footer'].some((name) => pDraws(si.chainOf(si.idOf(name) || si.defId)))) {
+            covRefs = addBlankHf(z)
+        }
+        //sectPr 子元素順序: headerReference, footerReference, …, pgSz, pgMar, …, pgNumType, cols, …, titlePg, …, docGrid
+        let sect1 = `&lt;w:sectPr>${covRefs}${part('pgSz')}${part('pgMar')}${part('cols')}${part('docGrid')}&lt;/w:sectPr>`
         let sect2 = `&lt;w:sectPr>${refs}${part('pgSz')}${part('pgMar')}&lt;w:pgNumType w:fmt="upperRoman" w:start="1"/>${part('cols')}${part('docGrid')}&lt;/w:sectPr>`
         let inner3 = inner.replace(/&lt;w:headerReference\b[^>]*\/>|&lt;w:footerReference\b[^>]*\/>/g, '')
+        //首頁不同(titlePg)係為原文件之首頁(封面)而設; 分節後封面自成一節, 正文節保留此設定時其首頁改用首頁專用之頁首頁尾(多為空白)而不顯示頁碼 1。
+        //僅有首頁專用而無 default 者保留, 免得移除後正文全無頁首頁尾
+        if (/w:type="default"/.test(refs)) {
+            inner3 = inner3.replace(/&lt;w:titlePg\b[^>]*\/>/, '')
+        }
         if (/&lt;w:pgNumType\b/.test(inner3)) {
             inner3 = inner3.replace(/&lt;w:pgNumType\b([^>]*?)\/>/, (x, a) => `&lt;w:pgNumType${/w:start=/.test(a) ? a.replace(/w:start="\d+"/, 'w:start="1"') : `${a} w:start="1"`}/>`)
         }
@@ -549,13 +646,14 @@ function prepDocxToc(u8, opt = {}) {
  * 核對Word更新後之目錄
  *
  * 逐項取出目錄、圖目錄、表目錄之項目，檢查：項目與預期之標題、圖名、表名逐一相同且順序相同、各項為超連結且其書籤落在同文字之段落、頁碼為依序不遞減之數字、應有之目錄欄位皆存在；分節時另查各節之頁尾與頁碼設定(有封面3節，無封面2節)。
+ * 封面節可有頁首頁尾參照(Word存檔時會自行補上)，但所指部件須不畫出任何東西(無文字、欄位、圖形、表格、編號、框線與底色)，部件查無者視為不符。
  *
  * @param {Uint8Array} u8 輸入Word更新後之docx內容
  * @param {Object} info 輸入prepDocxToc回傳之info
  * @returns {Object} 回傳{ok,errs,stats}，errs為不符之說明字串陣列，stats為{toc,fig,tab,pagesFirst}，分別為各目錄之項目數與目錄第1項之頁碼
  */
 function checkDocxToc(u8, info) {
-    let z = unzipSync(u8, { filter: (f) => f.name === 'word/document.xml' })
+    let z = unzipSync(u8, { filter: (f) => /\.(?:xml|rels)$/.test(f.name) })
     let doc = strFromU8(z['word/document.xml'])
     let errs = []
 
@@ -687,8 +785,19 @@ function checkDocxToc(u8, info) {
         else {
             let secToc = secs[hasCover ? 1 : 0]
             let secBody = secs[secs.length - 1]
-            if (hasCover &amp;&amp; /&lt;w:footerReference\b/.test(secs[0])) {
-                errs.push('the cover section should have no footer')
+            //封面節: Word 存檔時會自行替封面節補頁首頁尾參照, 故依所指部件是否畫出東西判定, 不以有無參照判定; 部件查無者無從確認, 視為不符
+            if (hasCover) {
+                let si = styleInfo(strFromU8(z['word/styles.xml']))
+                let rels = strFromU8(z['word/_rels/document.xml.rels'])
+                for (let kind of ['footer', 'header']) {
+                    let drawn = (secs[0].match(new RegExp(`&lt;w:${kind}Reference\\b[^>]*>`, 'g')) || []).some((ref) => {
+                        let part = z[relPart(rels, (ref.match(/\sr:id="([^"]+)"/) || [])[1] || '')]
+                        return !part || partDraws(strFromU8(part), si)
+                    })
+                    if (drawn) {
+                        errs.push(`the cover section should have no ${kind}`)
+                    }
+                }
             }
             if (!/&lt;w:pgNumType\b[^>]*w:fmt="upperRoman"[^>]*w:start="1"/.test(secToc) &amp;&amp; !/&lt;w:pgNumType\b[^>]*w:start="1"[^>]*w:fmt="upperRoman"/.test(secToc)) {
                 errs.push('the section of the front headings and the TOC should be numbered in upper Roman numerals from I')
@@ -717,7 +826,7 @@ export { normTocOpt, prepDocxToc, checkDocxToc }
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 18:03:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:43:19 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

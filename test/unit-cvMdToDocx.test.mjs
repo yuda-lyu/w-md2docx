@@ -21,6 +21,8 @@ import { parts, buildDocx, readPart, listParas } from './tools/docxFixture.mjs'
 import { genTallPng, getImgHeights, getFigurePages } from './tools/imgFixture.mjs'
 import { mkFixture, scanDocx, imgSrcs, nTmpHtmlOfThisProcess } from './tools/docxImg.mjs'
 import { sha, nTmpToc, bodyWord, snapPs1 } from './tools/tocFixture.mjs'
+import { deriveHfTemplate } from './tools/hfFixture.mjs'
+import { findPdftotext, exportPdf, pdfPages, pageNumberOf, pdfRedOps } from './tools/wordPdf.mjs'
 
 
 //fdTmpRoot: 本測試檔專用暫存夾, 各describe於其下自建子夾並於after刪除
@@ -292,7 +294,7 @@ describe('cvMdToDocx 實轉(需Windows+Microsoft Word)', function() {
 
     //Gitea #96(使用端): toc 之 titleStyle 預設值(報告目錄標題)為中性名稱, 交付之 docx 不含他來源之樣式名
     //note: 預設名稱不可為「目錄標題」: 繁體中文版 Word 以之為內建樣式 TOC Heading 之本地化名稱, 自訂樣式同名時被更名為「目錄標題1」(2026-11-07 Word 16 實測)
-    //      內建模板(w-html2docx)含頁首頁尾, toc:true 時封面節核對不過("the cover section should have no footer", 修改前即存在, 與樣式名稱無關), 故真 Word 之驗證用 temp.docx 與其衍生模板
+    //      本案驗證樣式名稱, 以 temp.docx 與其衍生模板為對象(內建模板無報告樣式); 內建模板與其他頁首頁尾形狀之封面節見下方〈封面無頁首頁尾與頁碼〉
     let mkTocNameMd = () => {
         fs.copyFileSync('./test/cocktail.svg', path.resolve(fdTmp, 'cocktail.svg'))
         let fpMd = path.resolve(fdTmp, 'tocname.md')
@@ -612,6 +614,214 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
         assert.strict.equal(sha(fp), h)
         assert.strict.equal(nTmpToc(), n0)
         assert.strict.deepEqual(await waitWordGone(before, 3000), [])
+    })
+
+})
+
+
+//封面節與頁碼: 不論模板之頁首頁尾形狀, 封面頁不顯示頁首頁尾與頁碼, 前置章節與目錄之頁碼為大寫羅馬數字自 I 起, 正文自 1 起(以 Word 匯出 pdf 後逐頁取字驗證)
+//why: 內建模板轉出之 docx, Word 存檔時自行替封面節補頁首頁尾參照(空段落部件); 模板之「首頁不同」與樣式框線亦只在實際版面上現形
+//     與上方各 describe 同檔依序執行(Word 為單一資源)
+describe('cvMdToDocx toc: 封面無頁首頁尾與頁碼(需Windows+Microsoft Word)', function() {
+
+    //check
+    if (!hasWord()) {
+        return
+    }
+
+    let fdTmp = path.resolve(fdTmpRoot, 'cover')
+    let fpTpl = './src/templates/temp.docx'
+    let fpTplWh = './node_modules/w-html2docx/src/tmp.docx' //w-html2docx 內建模板
+    let fpMd = path.resolve(fdTmp, 'cover.md')
+    let hasPdftotext = findPdftotext() !== ''
+    let tocKeys = ['skip', 'cover', 'levels', 'front', 'lists', 'toc', 'fig', 'tab', 'pagesFirst', 'pages', 'warns', 'ms']
+
+    //md: 封面、前置章節(摘要)、兩章(第一章超過 1 頁)與表名
+    let paras = (tag, n) => Array.from({ length: n }, (v, i) => `${tag}之內文第 ${i + 1} 段, 說明事項。`).join('\n\n')
+    let mdCover = [
+        '<div pretitle style="font-size:20pt; text-align:center;">',
+        '    封面測試報告',
+        '</div>',
+        '',
+        '# 摘要',
+        '',
+        paras('摘要', 3),
+        '',
+        '# 第一章 緒論',
+        '',
+        paras('緒論', 30),
+        '',
+        '表n 參數一覽',
+        '',
+        '| 項目 | 數值 |',
+        '|---|---|',
+        '| a | 1 |',
+        '',
+        '# 第二章 方法',
+        '',
+        paras('方法', 3),
+        '',
+    ].join('\n')
+
+    //derive: 由模板衍生頁首頁尾形狀不同之模板
+    let derive = (name, fpSrc, spec) => deriveHfTemplate(fpSrc, path.resolve(fdTmp, `${name}-tpl.docx`), spec)
+
+    //sectsOf: docx 之各分節設定
+    let sectsOf = (u8) => readPart(u8, 'word/document.xml').match(/<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/g)
+
+    //partsOfSect: 分節所參照之頁首頁尾部件內容
+    let partsOfSect = (u8, sect) => {
+        let rels = readPart(u8, 'word/_rels/document.xml.rels')
+        return [...sect.matchAll(/<w:(?:header|footer)Reference\b[^>]*r:id="([^"]+)"/g)].map((m) => {
+            let t = rels.match(new RegExp(`<Relationship [^>]*Id="${m[1]}"[^>]*>`))[0].match(/Target="([^"]+)"/)[1]
+            return readPart(u8, `word/${t}`)
+        })
+    }
+
+    //checkDocx: 分節之頁首頁尾部件與頁碼設定; 目錄第 1 項之頁碼
+    let checkDocx = (fpDocx, r) => {
+        let u8 = new Uint8Array(fs.readFileSync(fpDocx))
+        let sects = sectsOf(u8)
+        assert.strict.equal(sects.length, 3)
+        //封面節: 參照可有可無(Word 會自行補上), 所指部件無文字、欄位與圖形
+        for (let x of partsOfSect(u8, sects[0])) {
+            assert.strict.equal(/<w:(?:t|instrText|fldChar|fldSimple|drawing|pict|tbl)\b/.test(x), false, x.slice(-600))
+        }
+        assert.strict.equal(/<w:pgNumType\b[^>]*w:fmt="upperRoman"/.test(sects[1]) && /<w:pgNumType\b[^>]*w:start="1"/.test(sects[1]), true, sects[1])
+        assert.strict.equal(/<w:(?:header|footer)Reference\b/.test(sects[2]), false, sects[2])
+        assert.strict.equal(/<w:pgNumType\b[^>]*w:start="1"/.test(sects[2]), true, sects[2])
+        assert.strict.equal(r.toc.cover, true)
+        assert.strict.equal(r.toc.pagesFirst, '1')
+    }
+
+    //layoutOf: 匯出 pdf 後之各頁文字行
+    let layoutOf = async (fpDocx) => {
+        let fpPdf = fpDocx.replace(/\.docx$/, '.pdf')
+        await exportPdf(fpDocx, fpPdf)
+        return { fpPdf, pages: pdfPages(fpPdf) }
+    }
+
+    //checkNums: 封面頁(第1頁)無頁碼; 其後有頁碼之頁依序為 I、II…(前置章節與目錄), 再自 1 起(正文), 正文首頁(含第一章標題之頁)為 1
+    let checkNums = (pages) => {
+        let nums = pages.map(pageNumberOf)
+        let msg = JSON.stringify(nums)
+        assert.strict.equal(nums[0], '', msg)
+        let rest = nums.slice(1).filter((v) => v !== '')
+        let i1 = rest.indexOf('1')
+        assert.strict.equal(i1 > 1, true, msg)
+        assert.strict.deepEqual(rest.slice(0, i1), ['I', 'II', 'III', 'IV', 'V', 'VI'].slice(0, i1), msg)
+        assert.strict.deepEqual(rest.slice(i1), rest.slice(i1).map((v, i) => String(i + 1)), msg)
+        let iBody = pages.findIndex((p) => p.includes('第一章 緒論'))
+        assert.strict.equal(nums[iBody], '1', msg)
+    }
+
+    before(async function() {
+        this.timeout(BIN_ENSURE_TIMEOUT_MS)
+        await ensureHtmlToDocxBin()
+    })
+
+    before(function() {
+        fs.mkdirSync(fdTmp, { recursive: true })
+        fs.writeFileSync(fpMd, mdCover, 'utf8')
+    })
+
+    after(function() {
+        fs.rmSync(fdTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+    })
+
+    it('未給fpInTemp(內建模板)且有封面: toc:true與keepCaption:true成功, toc之鍵同temp.docx, 封面頁無頁碼、前置章節與目錄為I起、正文自1起', async function() {
+        this.timeout(400000)
+        let fpOut = path.resolve(fdTmp, 'builtin.docx')
+        let r = await cvMdToDocx(fpMd, fpOut, { toc: true, keepCaption: true })
+        assert.strict.deepEqual(Object.keys(r.toc), tocKeys)
+        assert.strict.deepEqual(r.toc.front, ['摘要'])
+        checkDocx(fpOut, r)
+        if (!hasPdftotext) {
+            this.skip()
+        }
+        let { pages } = await layoutOf(fpOut)
+        checkNums(pages)
+    })
+
+    it('未給fpInTemp且有封面: cvMdTo與單獨呼叫addDocxToc亦成功', async function() {
+        this.timeout(400000)
+        let r = await cvMdTo({ md: mdCover, out: 'docx', toc: true, dirWork: fdTmp })
+        assert.strict.equal(r.toc.cover, true)
+        assert.strict.equal(r.toc.pagesFirst, '1')
+        let fpOut = path.resolve(fdTmp, 'alone.docx')
+        await cvMdToDocx(fpMd, fpOut)
+        let t = await addDocxToc(fpOut)
+        assert.strict.equal(t.cover, true)
+        checkDocx(fpOut, { toc: t })
+    })
+
+    it('內建模板之header樣式畫下框線: 封面頁不出現框線, 其後各頁保留', async function() {
+        this.timeout(400000)
+        let fpInTemp = path.resolve(fdTmp, 'line-tpl.docx')
+        let z = unzipSync(new Uint8Array(fs.readFileSync(fpTplWh)))
+        let sty = strFromU8(z['word/styles.xml'])
+        let id = sty.match(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>\s*<w:name w:val="header"\/>/)[1]
+        let styNew = sty.replace(new RegExp(`(<w:style\\b[^>]*w:styleId="${id}"[^>]*>[\\s\\S]*?<w:pPr>)`), '$1<w:pBdr><w:bottom w:val="single" w:sz="12" w:space="1" w:color="FF0000"/></w:pBdr>')
+        assert.strict.notEqual(styNew, sty)
+        fs.writeFileSync(fpInTemp, zipSync({ ...z, 'word/styles.xml': strToU8(styNew) }))
+        let fpOut = path.resolve(fdTmp, 'line.docx')
+        let r = await cvMdToDocx(fpMd, fpOut, { fpInTemp, toc: true })
+        checkDocx(fpOut, r)
+        if (!hasPdftotext) {
+            this.skip()
+        }
+        let { fpPdf, pages } = await layoutOf(fpOut)
+        checkNums(pages)
+        let red = pdfRedOps(fpPdf)
+        assert.strict.equal(red.length, pages.length, JSON.stringify(red))
+        assert.strict.equal(red[0], 0, JSON.stringify(red))
+        assert.strict.equal(red.slice(1).every((n) => n > 0), true, JSON.stringify(red))
+    })
+
+    it('模板設首頁不同且首頁另有頁首頁尾: 封面頁不顯示任何頁首頁尾, 正文首頁顯示頁碼1與預設頁首', async function() {
+        this.timeout(400000)
+        let fpInTemp = derive('titlepg', fpTpl, { headers: { default: { text: '公司頁首' }, first: { text: '首頁專用頁首' } }, footers: { default: 'PAGE', first: { text: '首頁專用頁尾' } }, titlePg: true })
+        let fpOut = path.resolve(fdTmp, 'titlepg.docx')
+        let r = await cvMdToDocx(fpMd, fpOut, { fpInTemp, toc: true })
+        checkDocx(fpOut, r)
+        if (!hasPdftotext) {
+            this.skip()
+        }
+        let { pages } = await layoutOf(fpOut)
+        checkNums(pages)
+        assert.strict.equal(pages[0].some((s) => s.includes('公司頁首') || s.includes('首頁專用')), false, JSON.stringify(pages[0]))
+        let body = pages.find((p) => p.includes('第一章 緒論'))
+        assert.strict.equal(body.includes('公司頁首'), true, JSON.stringify(body))
+        assert.strict.equal(pages.some((p) => p.some((s) => s.includes('首頁專用'))), false)
+    })
+
+    it('模板設奇偶頁不同(且首頁不同): 封面頁不顯示頁首頁尾, 頁碼序列不因插入之空白頁而錯', async function() {
+        this.timeout(400000)
+        let fpInTemp = derive('evenodd', fpTpl, { headers: { default: { text: '奇數頁首' }, even: { text: '偶數頁首' }, first: { text: '首頁專用頁首' } }, footers: { default: 'PAGE', even: 'PAGE', first: { text: '首頁專用頁尾' } }, titlePg: true, evenAndOdd: true })
+        let fpOut = path.resolve(fdTmp, 'evenodd.docx')
+        let r = await cvMdToDocx(fpMd, fpOut, { fpInTemp, toc: true })
+        checkDocx(fpOut, r)
+        if (!hasPdftotext) {
+            this.skip()
+        }
+        let { pages } = await layoutOf(fpOut)
+        checkNums(pages)
+        assert.strict.equal(pages[0].some((s) => s.includes('頁首') || s.includes('首頁專用')), false, JSON.stringify(pages[0]))
+        assert.strict.equal(pages.some((p) => p.some((s) => s.includes('首頁專用'))), false)
+    })
+
+    it('模板完全沒有頁首頁尾: 成功, 各頁無頁碼, warns指出模板無頁尾', async function() {
+        this.timeout(400000)
+        let fpInTemp = derive('none', fpTpl, {})
+        let fpOut = path.resolve(fdTmp, 'none.docx')
+        let r = await cvMdToDocx(fpMd, fpOut, { fpInTemp, toc: true })
+        assert.strict.equal(r.toc.warns.includes('the document has no footer, so the page numbers are not shown'), true)
+        checkDocx(fpOut, r)
+        if (!hasPdftotext) {
+            this.skip()
+        }
+        let { pages } = await layoutOf(fpOut)
+        assert.strict.deepEqual(pages.map(pageNumberOf), pages.map(() => ''))
     })
 
 })

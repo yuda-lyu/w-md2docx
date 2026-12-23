@@ -140,7 +140,12 @@ console.log(r.toc)
 
 - Headings are paragraphs with an outline level. The tables are inserted before the first heading of the body, and only the headings of the body are listed (`maxLevels`, default 3).
 - Captions are paragraphs starting with a label, a number and a space, such as `圖1 名稱` and `表1 名稱` (`labels`, default `圖`/`表`). Their numbers must run from 1 in document order and become `SEQ` fields. A paragraph like `圖1：名稱` is not a caption and is reported in `warns`.
-- Pages: the content before the first heading is the cover, without a page number. The front headings (`frontHeadings`, default `摘要`/`ABSTRACT`/`Abstract`) and the tables are numbered I, II, III..., and the body from 1. A document without a cover gets no cover page. Set `pageNumbers: false` to keep the sections and page numbers as they are.
+- Pages: the content before the first heading is the cover, without header, footer or page number, whatever the template (the built-in template of `w-html2docx` too). The front headings (`frontHeadings`, default `摘要`/`ABSTRACT`/`Abstract`) and the tables are numbered I, II, III..., and the body from 1. A document without a cover gets no cover page. Set `pageNumbers: false` to keep the sections and page numbers as they are.
+- The header and footer of the template (the default ones, and the even ones with odd and even pages) are shown after the cover. The following depends on the template:
+    - "Different first page" is meant for the cover, which now is a section of its own. When the template has a default header or footer, the setting is removed from the body, so the first page of the body shows page 1. A template with only a first-page header or footer keeps it.
+    - With different odd and even pages, Word inserts a blank page where a restarted numbering would fall on the wrong side of the sheet. A template without an even footer shows no number on the even pages.
+    - A template without a footer shows no page numbers, and `toc.warns` says so. The numbers in the tables of contents are still right.
+    - A header or footer style with a border or shading is not applied to the cover.
 - A Markdown file whose title is the only `#` heading lists the title as the first entry and starts the body from it. Write the title as a non-heading paragraph (e.g. `<div pretitle>`) to keep it on the cover.
 - The entries use the font of the first heading. `replaceTocStyles: false` keeps the `toc N` and `table of figures` styles of the template.
 - A document without headings is not changed and `toc.skip` tells why. Otherwise any mismatch rejects: `addDocxToc` leaves the docx unchanged, and `cvMdToDocx` deletes the docx it has just converted.
@@ -275,6 +280,11 @@ Changes after `1.0.91`, together with the dependency `w-md2html` `^1.1.80`:
 19. **`rmApiClient` rejects a `url` or `host` with a username or password**, where every request failed and was retried before.
 20. **`cvMdToDocx` rejects an `opt` that is not a plain object and an invalid `fpOutHtml`**, where it ignored them. `cvMdToDocx`, `addDocxToc` and the `labels` of `keepCaption` and `toc` read only own properties of the options.
 21. **`w-md2html` `^1.1.80`** uses the default for a style option (colors, fonts, sizes, alignments) that is not in its format, and escapes the `alt` and `title` of pictures.
+
+Changes after `1.0.103`:
+
+22. **`toc` works without `fpInTemp` when the document has a cover.** Before, it rejected with `TOC check failed (1): the cover section should have no footer`, because Word adds empty headers and footers to the cover section when the docx comes from the built-in template. The check now looks at the referenced parts: the cover section passes when they draw nothing (no text, field, picture, table, numbering, border or shading), and a header that draws something is rejected with `the cover section should have no header`.
+23. **A template with "Different first page" no longer hides the page number of the first page of the body.** Before, `toc` succeeded and the first page of the body showed the first-page header and footer of the template, often without any page number. The first-page header and footer of the template are not shown after the cover now, when the template also has a default one.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-md2docx/global.html).

@@ -38,7 +38,8 @@ function runWithFakeHtml2docx(script, opt = {}) {
     if (opt.size) {
         env.FAKE_HTML2DOCX_SIZE = String(opt.size)
     }
-    let out = execFileSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(registerCode)}`, '--input-type=module', '-e', script], {
+    //本工具之 register() 於新版 Node 發 DEP0205 警告, 時點可落在 script 攔截 console 之後而混入被測之日誌, 故只關閉該一代碼
+    let out = execFileSync(process.execPath, ['--disable-warning=DEP0205', '--import', `data:text/javascript,${encodeURIComponent(registerCode)}`, '--input-type=module', '-e', script], {
         cwd: path.resolve(opt.cwd || '.'),
         env,
         encoding: 'utf8',

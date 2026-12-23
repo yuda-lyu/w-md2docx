@@ -50,7 +50,7 @@
 - **繁體中文版 Word 會更名與內建樣式本地化名稱同名之自訂樣式**:「目錄標題」是內建樣式 `TOC Heading` 之本地化名稱.模板內自訂樣式取此名,經 w-html2docx(Word 開檔轉檔)後即成「目錄標題1」,故 `idOf('目錄標題')` 找不到、模板自有之樣式不被沿用,而套件另建之同名樣式於 `addDocxToc` 之 Word 另存時再被更名為「目錄標題2」.檔案內(`styles.xml`)的名稱不會預先出現衝突,**只有經 Word 轉檔後才看得到**,故預設樣式名稱須以真 Word 驗證.偵測法:比對模板全部樣式名稱與 Word 產出 docx 之樣式名稱,模板有而產出無者即被更名(`names-survive` 式比對,已併入 `unit-cvMdToDocx` 之真 Word 案);本模板 137 個樣式(86 個自訂)中僅「目錄標題」被更名,其餘 27 個報告樣式名皆保留.
 - **更名樣式名稱的做法**:`styles.xml` 的 `<w:name w:val>` 先依對照表換名(字元連結樣式為「<名稱> 字元」),再把 `styles.xml`、`numbering.xml`、`document.xml` 內剩餘之舊前綴(皆為 id 與其參照:`styleId`、`basedOn`、`next`、`link`、`pStyle`)整批換為 `Rpt`;驗證是把對照表與前綴反向套回後與原檔逐字相同,其他部件逐位元組相同.經此作法不動任何排版屬性.
 - **舊模板含業主與個人資訊之處**:不只樣式名稱,`word/_rels/settings.xml.rels` 有 `attachedTemplate` 外部連結(含本機路徑與計畫名)並由 `settings.xml` 以 `<w:attachedTemplate r:id>` 參照,`docProps/core.xml` 有作者與最後修改者,`docProps/app.xml` 有套用範本名稱.去識別時須整批清,只改樣式名稱不夠;驗收以「全部部件掃描業主字樣、個人名、本機路徑、外部連結」為準.
-- **內建模板 + `toc: true` + 真 Word 會被拒**:w-html2docx 內建模板(1.0.48)含頁首頁尾,轉出之 docx 末節帶 `headerReference`/`footerReference`(even/default/first),`addDocxToc` 於 Word 更新後核對時回 `TOC check failed (1): the cover section should have no footer`.用 git HEAD 之 src 複本(置於 repo 之 `./tmp/` 下,bare import 由 repo 根 `node_modules` 解析,不需 junction)實測相同,與 `titleStyle` 無關,屬修改前即有之限制.真 Word 之 toc 案故用 `temp.docx` 或其衍生模板,內建模板只在 prep 層(無 Word)測.
+- (2026-12-22 原載 → 改為)原載「內建模板 + `toc: true` + 真 Word 會被拒,屬修改前即有之限制,真 Word 之 toc 案故用 `temp.docx`」→ 改為已修(R-TPL-2);原載之成因不成立:內建模板檔只有一個 default 頁尾,是 w-html2docx 轉出之 docx 帶 header/footer × even/default/first 共 6 個參照(詳〈封面節與頁首頁尾 mt354〉).
 - **衍生「舊名樣式」模板的測法**:不附任何帶舊名之模板檔,測試內以 fflate 取 `temp.docx`、把 `styles.xml` 的 `<w:name w:val="報告目錄標題"/>` 換為其他名稱再寫到 `test/_tmp/<案名>/`,即得「只有舊名樣式」之模板;`prep` 層與真 Word 層皆可用.
 - **以 git HEAD 之 src 複本做「修改前」對照**:`git archive HEAD src | tar -x -C ./tmp/<夾>`,複本內之 `import` 由 `./tmp/<夾>` 往上找到 repo 根之 `node_modules`,探測腳本以環境變數指定 `SRC`;不用 `git stash`/`checkout`.
 
@@ -124,3 +124,12 @@
 - git 工作副本為 `autocrlf`,`git diff` 提示 `LF will be replaced by CRLF` 屬常態;收尾以 `git ls-files --eol` 確認行尾未被改動.
 - **`git stash push/pop` 會把還原之檔由 LF 改成 CRLF**(2026-10-10 做「新測試在舊碼會紅」驗證時,`src/rmApiServer.mjs` 還原後 `git ls-files --eol` 由 `w/lf` 變 `w/crlf`,其餘檔不變;`git diff --stat` 因行尾正規化看不出,易夾帶進 commit).故先紅後綠一律用 `git show HEAD:<檔>` 或 `git archive`(見〈模板與樣式名稱〉末條)輸出到 `./tmp/` 另行載入,不動工作檔;已動到者以 node 把 `\r\n` 轉回 `\n`,收尾以 `git ls-files --eol <檔>` 確認 `w/lf`.
 - **Word 相依之期望值須以真 Word 實跑核對**(2026-10-10):本機有 Word 16 之前(2026-09-01～10-10)寫下之 Word 相依測試期望值與 README/JSDoc 範例輸出皆未實跑過;補實跑即發現錯誤,例如 toc 測試曾寫死 `\o "1-2"`,實際 Word 匯入 html 時 h1/h2 為段落直設之大綱階層 2/3(非 1、2),改為自 docx 讀大綱階層(`test/unit-cvMdToDocx.test.mjs` 該案註解).Word 相依之主張(版面、目錄、頁碼、欄位 XML)直接以真 Word 實測,不只靠讀碼推論;不需 Word 之接線/失敗路徑用 `test/tools/fakeHtml2docx.mjs` 與 `test/tools/docxFixture.mjs`.
+
+## 封面節與頁首頁尾(2026-12-22,mt354,w-html2docx 1.0.109、Word 16)
+
+- **分節設定正確不代表版面正確**:`checkDocxToc` 全過而頁面仍錯之兩種——①模板有「首頁不同」(`titlePg`):正文節沿用該設定,正文首頁改用首頁專用頁首頁尾而沒有頁碼 1(舊碼靜默產出);②`header`/`footer` 樣式帶框線:Word 自行替封面節補的空部件套用該樣式,封面出現橫線.兩者只有 PDF 逐頁取字/數紅色繪圖運算子看得出.版面主張一律以 Word 匯出 PDF 驗(`test/tools/wordPdf.mjs`).
+- **Word 替封面節補參照之觸發**:只在內建模板轉出之 docx(分節帶 6 個參照)觀察到;以 `temp.docx` 衍生之模板即使 6 個參照亦不觸發(Word 反而刪去空部件).確切觸發條件未查明;故核對依部件內容,不依有無參照.
+- **直接格式不被帶到封面,樣式框線會**:Word 補上之封面部件是「header/footer 樣式+空段落」,原頁首之直接格式框線/文字不在其中.明確給封面節空白部件(段落不套樣式、明示 nil 框線)者,Word 保留其內容(另存時改部件名、拆成各自部件).
+- **奇偶頁不同**:重編頁碼之節前 Word 插入空白頁(雙面列印之奇偶對齊),印出之頁碼仍依序;不是本套件可改者.
+- **修前紅之作法**:`git show HEAD:<src 檔>` 寫到 `./tmp/<案>/red/src/`,把現行 `test/` 複製到 `red/test/`,以套件根為 cwd 跑 `red/test/…`(裸名套件仍向上解析到 repo 之 `node_modules`);真 Word 案亦同法,經 `quiet-run --lock-word`.
+- **測試工具自身之警告會混入被測日誌**:Node 26 之 `module.register()` 發 DEP0205 棄用警告,`runWithFakeHtml2docx` 之子程序內該警告經 `console.error` 印出而時點落在 script 攔截之後,斷言「失敗只記一則摘要」之案即得 2 則(單獨跑 15 次全紅、改前原始碼亦紅).子程序加 `--disable-warning=DEP0205` 後 10/10 綠.攔截 `console` 之測試,先以 `NODE_OPTIONS=--trace-deprecation` 查多出之訊息來自產品或工具.
