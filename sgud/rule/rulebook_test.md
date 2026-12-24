@@ -36,6 +36,7 @@
 | `src/templates/*`(模板)、`src/rmApiServer.mjs` 之 `templateDef` | `unit-docxToc`、`unit-cvMdToDocx`(真 Word,R-TPL-1)、`api-rmApiServer`、`api-rmApiClient`,以及凡以模板為 fixture 者(`test/tools/docxFixture.mjs`、圖高/行格線案) |
 | `src/docxKeep.mjs`、`docxXml.mjs` | `unit-docxKeep`、`unit-cvMdToDocx` |
 | `src/rmApiServer.mjs`、`rmApiClient.mjs` | `api-rmApiServer`、`api-rmApiClient` |
+| `test/tools/serverChild.mjs`、`rmApiServerChild.mjs`(以子行程啟動服務、以原始 socket 送請求,R-SEC-7) | `api-rmApiServer`〈請求目標之檢查〉 |
 | `src/utils.mjs` 之白名單常數、`normMd2htmlReq`／`normHtml2docxReq`、`isTokenEqual`(R-SEC-1、R-SEC-4) | `unit-utils`、`api-rmApiServer`,並同步 README〈Security and input checks〉之表 |
 | 升 w-md2html / w-html2docx | 全套 `npm test`(真 Word,經 `quiet-run --lock`) |
 | `src/utils.mjs` 之 `checkDocxReady`、`src/rmApiServer.mjs` 之 `getState`、`test/tools/foreignBinLock.mjs`(R-DIAG-2) | `unit-utils`〈checkDocxReady〉、`api-rmApiServer`、`unit-binEnsure`(同用 `mkForeignLock`)、`api-rmApiClient`(health) |

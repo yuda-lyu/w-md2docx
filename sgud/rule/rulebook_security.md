@@ -54,3 +54,11 @@
 - 盤點:Grep `console\.|logFail\(` `src/rmApiServer.mjs`.
 - 站點全集(2026-12-12):`logFail` 兩處(`/api/selftest` 失敗、`/api/convert` 失敗).
 - 測試:`api-rmApiServer`〈POST /api/convert與GET /api/selftest 轉檔器失敗: 回500與固定訊息; 日誌預設只記摘要, logDetail與funLog才有原文…〉(含設 token 且 logDetail 時原文中之權杖遮罩;日誌經 `console.error`、標籤依來源、funLog 收 `{ stage: 'html2docx', errType: 'string' }`);`unit-utils`〈stageOfFail〉(各前綴對應之階段名與前綴不全相符者為 other).
+
+### R-SEC-7 請求目標不含路徑者回 400(2026-12-24)
+
+- 規則:`rmApiServer` 以第一個 `onRequest` 擴充判定 `request.path` 是否為非空字串(wsemi `isestr`),不是即回 400 `{ success: false, error: 'invalid request target: must contain a path' }` 並 `takeover()`(常數 `msgNoReqPath`,不回顯請求目標);恆啟用且先於權杖驗證,不因方法或 `token` 有無而異.其餘一律放行:含路徑者之受理、401、404,以及請求目標不是合法網址者之回應皆不變.
+- 盤點:Grep `Hapi\.server\(|server\.ext\(` `src/`,逐一確認每個 `Hapi.server` 之第一個 `onRequest` 為本檢查.
+- 站點全集(2026-12-24):`src/rmApiServer.mjs` 建立伺服器一處(已套);本套件不收使用端交來之伺服器.
+- 判準:有無設定 `token` 時,不含路徑者各方法皆得上列回應;新增之 `onRequest` 擴充置於本檢查之後.
+- 測試:`api-rmApiServer`〈請求目標之檢查〉3 案(未設定 token、設定 token 而請求未帶:GET、HEAD、POST、PUT、OPTIONS × 有無查詢字串,各得 400 且其後之一般請求與轉檔照常受理;含路徑者不受影響);以原始 socket 逐字送出請求目標(`test/tools/serverChild.mjs` 之 `sendRaw`),不用會將網址正規化之 `fetch`.

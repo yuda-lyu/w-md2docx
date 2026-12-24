@@ -9,6 +9,7 @@ import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
 import { parts, buildDocx } from './tools/docxFixture.mjs'
 import { genTallPng } from './tools/imgFixture.mjs'
 import { withForeignBinLock } from './tools/foreignBinLock.mjs'
+import { startServerChild, sendRaw } from './tools/serverChild.mjs'
 
 
 //rmApiServer: 直打HTTP端點(不經UI); docx相關以html路徵替代, 不需Word
@@ -986,6 +987,89 @@ describe('rmApiServer', function() {
             assert.strict.deepEqual(res.ok, { status: 200, error: '' })
             assert.strict.equal(res.nHtml, 1)
             assert.strict.equal(res.hasRel, true)
+        })
+
+    })
+
+    //請求目標不含路徑者(request.path為空字串)一律回400, 不論有無設定token; 含路徑者不受影響(規則帳本 R-SEC-7)
+    //  請求目標須逐字送出, 故以原始socket送(fetch會將網址正規化); 服務以子行程啟動, 每格另以一般請求確認其後照常受理
+    describe('請求目標之檢查', function() {
+
+        let methods = ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS']
+        let targets = ['x://h.test', 'x://h.test?a=1']
+        let errNoPath = 'invalid request target: must contain a path'
+        let json = { 'content-type': 'application/json' }
+
+        let runNoPath = async (tk, dir) => {
+            let opt = { port: 0, host: '127.0.0.1', token: tk, dirWork: path.resolve(fdTmp, dir) }
+            let rs = []
+            let nStart = 0
+            let s = null
+            let convert = null
+            try {
+                for (let method of methods) {
+                    for (let target of targets) {
+                        if (s === null) {
+                            s = await startServerChild(opt)
+                            nStart++
+                        }
+                        let r = await sendRaw(s.port, method, target, json, method === 'POST' || method === 'PUT' ? '{}' : '')
+                        let next = await sendRaw(s.port, 'GET', '/')
+                        rs.push({ method, target, status: r.status, body: r.body, next: next.status })
+                        if (next.status === 0) { //一般請求未得到回應時, 下一格改用新啟動之服務, 使各格結果互相獨立
+                            await s.stop()
+                            s = null
+                        }
+                    }
+                }
+                if (s !== null) {
+                    convert = await sendRaw(s.port, 'POST', '/api/convert', tk === '' ? json : { ...json, 'x-api-token': tk }, JSON.stringify({ md: '# t', out: 'html' }))
+                }
+            }
+            finally {
+                if (s !== null) {
+                    await s.stop()
+                }
+            }
+            return { rs, nStart, convert }
+        }
+
+        let expected = methods.flatMap((method) => targets.map((target) => {
+            return { method, target, status: 400, body: method === 'HEAD' ? '' : JSON.stringify({ success: false, error: errNoPath }), next: 200 } //HEAD之回應無本體
+        }))
+
+        for (let [name, tk, dir] of [['未設定token', '', 'work-nopath'], ['設定token而請求未帶', token, 'work-nopath-tk']]) {
+            it(`${name}: 不含路徑者各方法皆回400固定訊息(不回顯輸入), 其後之一般請求與轉檔照常受理`, async function() {
+                this.timeout(180000)
+                let { rs, nStart, convert } = await runNoPath(tk, dir)
+                assert.strict.deepEqual(rs, expected)
+                assert.strict.equal(nStart, 1) //同一服務受理全部請求
+                assert.strict.equal(convert.status, 200)
+                assert.strict.equal(JSON.parse(convert.body).success, true)
+            })
+        }
+
+        it('含路徑者不受影響: 絕對形式之目標仍依其路徑受理並須權杖, 查無路由、OPTIONS * 之回應不變', async function() {
+            this.timeout(180000)
+            let s = await startServerChild({ port: 0, host: '127.0.0.1', token, dirWork: path.resolve(fdTmp, 'work-haspath') })
+            try {
+                let get = async (method, target, headers) => {
+                    let r = await sendRaw(s.port, method, target, headers)
+                    let j = JSON.parse(r.body)
+                    return { status: r.status, res: j.service || j.error, message: j.message }
+                }
+                let service = { status: 200, res: 'w-md2docx', message: undefined }
+                assert.strict.deepEqual(await get('GET', 'x://h.test/'), service)
+                assert.strict.deepEqual(await get('GET', 'x://h.test/?a=1'), service)
+                assert.strict.deepEqual(await get('GET', 'http://h.test'), service) //http之網址無路徑時依網址標準為'/'
+                assert.strict.deepEqual(await get('GET', '/?a=1'), service)
+                assert.strict.deepEqual(await get('GET', 'x://h.test/api/health'), { status: 401, res: 'unauthorized: a valid x-api-token header is required', message: undefined })
+                assert.strict.deepEqual(await get('GET', 'x://h.test/none'), { status: 404, res: 'Not Found', message: 'Not Found' })
+                assert.strict.deepEqual(await get('OPTIONS', '*'), { status: 400, res: 'Bad Request', message: 'Invalid URL' })
+            }
+            finally {
+                await s.stop()
+            }
         })
 
     })
