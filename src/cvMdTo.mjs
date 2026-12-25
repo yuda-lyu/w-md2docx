@@ -9,12 +9,11 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isb64 from 'wsemi/src/isb64.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
-import genID from 'wsemi/src/genID.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import WMd2html from 'w-md2html/src/WMd2html.mjs'
 import cvMdToDocx from './cvMdToDocx.mjs'
-import { mimeHtml, mimeDocx, toErrText, retryBusy, toSafeName, writeAssets, transErrAsset, assertB64Fit, isImgFdLimit, descImgFdLimit } from './utils.mjs'
+import { mimeHtml, mimeDocx, toErrText, retryBusy, readQueueTimeoutMs, toSafeName, writeAssets, genJobName, transErrAsset, assertB64Fit, isImgFdLimit, descImgFdLimit } from './utils.mjs'
 
 
 /**
@@ -29,7 +28,7 @@ import { mimeHtml, mimeDocx, toErrText, retryBusy, toSafeName, writeAssets, tran
  * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件時reject 'invalid opt: must be a readable object'，預設{}
  * @param {String} [opt.md=''] 輸入Markdown內容字串，與mdBase64二擇一(兩者皆給時用md)
  * @param {String} [opt.mdBase64=''] 輸入Markdown內容之base64字串(wsemi之isb64，不容許空白與換行)，與md二擇一；未給或空字串視為未給，給了而非base64字串時(不論md是否另給)reject 'invalid opt.mdBase64: must be a base64 string'
- * @param {String} [opt.name='output'] 輸入輸出檔名主體字串(不含副檔名)，將自動移除路徑成分與非法字元，預設'output'
+ * @param {String} [opt.name='output'] 輸入輸出檔名主體字串(不含副檔名)，將自動移除路徑成分並轉為Windows可用之檔名(見utils之toSafeName)，實際採用者見回傳之name與fileName，預設'output'
  * @param {String} [opt.out='docx'] 輸入產出類型字串，可為'html'、'docx'、'both'，預設'docx'
  * @param {Array} [opt.assets=[]] 輸入md內引用之相對路徑資產陣列，格式[{path,base64}]，路徑或base64無效時reject以'invalid assets[i].'開頭之訊息(見utils之writeAssets)，預設[]
  * @param {String} [opt.dirWork=''] 輸入工作資料夾根位置字串，未給或空字串則用系統暫存夾下之w-md2docx，給了而無效(非字串、全空白、含NUL)時reject 'invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)'且不建立任何資料夾，預設''
@@ -40,6 +39,7 @@ import { mimeHtml, mimeDocx, toErrText, retryBusy, toSafeName, writeAssets, tran
  * @param {Boolean} [opt.keepWork=false] 輸入是否保留工作資料夾供除錯布林值，預設false
  * @param {Boolean|Object} [opt.keepCaption=false] 輸入是否使圖名、表名與其圖、表同頁(true或{labels})，傳予cvMdToDocx，僅於產出docx時有效，預設false
  * @param {Boolean|Object} [opt.toc=false] 輸入是否添加章節目錄、圖目錄、表目錄並重編頁碼(true或addDocxToc之設定物件)，傳予cvMdToDocx，僅於產出docx時有效，預設false
+ * @param {Integer} [opt.queueTimeoutMs=null] 輸入每次等候Word之時限毫秒數，1至2147483647之整數(數字字串亦可)，傳予cvMdToDocx(逾時之訊息與計時見該函數)，僅於產出docx時有效；未給或非預期之輸入為不限等候，預設null
  * @returns {Promise} 回傳Promise，resolve回傳結果物件{name,out,ms,nAssets,[msDocx],[html],[docx],[keepCaption],[toc]}，其中html與docx為{fileName,mime,size,base64}，keepCaption與toc為cvMdToDocx之同名結果(有要求且產出docx時才有)，reject回傳錯誤訊息
  * @example
  *
@@ -75,7 +75,7 @@ async function cvMdTo(opt = {}) {
     }
 
     //out
-    let out = rd('out', 'docx', (v) => v === 'html' || v === 'docx' || v === 'both', `'html', 'docx' or 'both'`)
+    let out = rd.enum('out', 'docx', ['html', 'docx', 'both'])
     let needHtml = (out === 'html' || out === 'both')
     let needDocx = (out === 'docx' || out === 'both')
 
@@ -120,8 +120,11 @@ async function cvMdTo(opt = {}) {
     let keepCaption = rd.read('keepCaption')
     let toc = rd.read('toc')
 
+    //queueTimeoutMs (每次等候Word之時限, null為不限)
+    let queueTimeoutMs = readQueueTimeoutMs(rd)
+
     //dirJob (每次作業獨立資料夾, 使同名檔案與資產互不干擾)
-    let dirJob = path.resolve(dirWork, `job_${genID(16)}`)
+    let dirJob = path.resolve(dirWork, genJobName())
     fs.mkdirSync(dirJob, { recursive: true })
 
     //imgFdLimit之限定資料夾(true為本次作業夾); 置於optMd2html展開之後, 其不得放寬; 轉docx時一併傳予cvMdToDocx
@@ -166,7 +169,7 @@ async function cvMdTo(opt = {}) {
                     errHtml = toErrText(err)
                 })
             if (errHtml !== null) {
-                return Promise.reject(transErrAsset(`Failed to convert md to html: ${errHtml}`))
+                return Promise.reject(transErrAsset(`Failed to convert md to html: ${errHtml}`, dirJob))
             }
             if (!fsIsFile(fpHtml) || fs.statSync(fpHtml).size === 0) {
                 return Promise.reject('Failed to convert md to html: html was not generated or is empty')
@@ -185,10 +188,11 @@ async function cvMdTo(opt = {}) {
                 optHtml2docx,
                 keepCaption: keepCaption === undefined ? false : keepCaption,
                 toc: toc === undefined ? false : toc,
+                queueTimeoutMs,
                 ...optLimit,
             })
                 .catch((err) => {
-                    errDocx = transErrAsset(toErrText(err))
+                    errDocx = transErrAsset(toErrText(err), dirJob)
                 })
             if (errDocx !== null) {
                 return Promise.reject(errDocx)

@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
 import assert from 'assert'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import cvMdTo from '../src/cvMdTo.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
 import { parts, buildDocx } from './tools/docxFixture.mjs'
@@ -254,6 +255,23 @@ describe('cvMdTo', function() {
             '[w-md2docx cvMdTo] invalid opt.keepWork: must be a boolean, using the default',
         ])
         assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
+    })
+
+    //K3: out 只收 'html'、'docx'、'both'(大小寫、空白、型別皆須相同), 其餘採預設'docx'; opt.debug為true時警告列出可用之值與預設(不含所給之值)
+    it('out: 非預期之值採預設docx, debug時警告列出可用之值; 有效值與未給者不警告', async function() {
+        let call = async (opt) => {
+            getOptReader.resetWarned()
+            let logs = []
+            //md 為空而於讀完選項後reject, 不走到轉檔; 實際採用之類型見〈out未給或非預期時採預設docx〉
+            await assert.rejects(cvMdTo({ md: '', debug: true, funLog: (m) => logs.push(m), ...opt }), (e) => String(e).startsWith('md is empty: '))
+            return logs
+        }
+        for (let v of ['x', 'HTML', ' html', 'docx ', '', 0, NaN, true, ['html'], { a: 1 }, Object('docx')]) {
+            assert.strict.deepEqual(await call({ out: v }), ['[w-md2docx cvMdTo] invalid opt.out: must be one of \'html\', \'docx\', \'both\', using default \'docx\''], JSON.stringify(v))
+        }
+        for (let opt of [{}, { out: undefined }, { out: null }, { out: 'html' }, { out: 'docx' }, { out: 'both' }]) {
+            assert.strict.deepEqual(await call(opt), [], JSON.stringify(opt))
+        }
     })
 
     it('out=html時keepCaption不適用(無docx), 結果無keepCaption', async function() {

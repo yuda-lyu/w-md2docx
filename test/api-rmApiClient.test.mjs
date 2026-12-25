@@ -4,6 +4,7 @@ import http from 'http'
 import assert from 'assert'
 import rmApiServer from '../src/rmApiServer.mjs'
 import rmApiClient, { cvMdTo, health, scanAssetPaths, readAssets } from '../src/rmApiClient.mjs'
+import runServerWithFake from './tools/serverFake.mjs'
 
 
 describe('rmApiClient', function() {
@@ -267,6 +268,64 @@ describe('rmApiClient', function() {
             await withFetchSpy(() => Promise.reject(new DOMException('timeout', 'TimeoutError')), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8292, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'Conversion timed out (no response within 600000 ms): http://***'))
         })
 
+        //R-SEC-2: 寫入目標給了而無效者一律拒絕, 不取預設; 取預設會改寫到md旁同名之docx, 使用者既有之檔即被覆寫
+        it('fpOutDocx、fpOutHtml給了而非字串或不合路徑規則即reject: 不送出請求, md旁原有之同名檔內容不變', async function() {
+            let fd = path.resolve(fdTmpRoot, 'out-invalid')
+            let fpInMd = path.resolve(fd, 'r.md')
+            let kp = { 'r.md': '# t', 'r.docx': 'USER DOCX', 'r.html': 'USER HTML' }
+            fs.mkdirSync(fd, { recursive: true })
+            for (let k of Object.keys(kp)) {
+                fs.writeFileSync(path.resolve(fd, k), kp[k])
+            }
+            let read = () => Object.fromEntries(fs.readdirSync(fd).map((k) => [k, fs.readFileSync(path.resolve(fd, k), 'utf8')]))
+            let fpOk = path.resolve(fd, 'ok.out')
+            let bads = [123, 0, NaN, true, false, ['a.docx'], [], { fp: 'a.docx' }, {}, () => 'a.docx', Object('a.docx'), Buffer.from('a.docx'), '   ', '\t', '\u3000', './  ', 'a/ /ZZECHO.docx', 'a/\u3000/ZZECHO.docx', 'ZZECHO\u0000.docx']
+            for (let [key, other] of [['fpOutDocx', 'fpOutHtml'], ['fpOutHtml', 'fpOutDocx']]) {
+                let msg = `invalid opt.${key}: must be a non-blank path string without NUL (or an empty string for the default)`
+                let opts = bads.map((v) => ({ [key]: v }))
+                let get = () => {
+                    throw new Error('ZZECHO')
+                }
+                opts.push(Object.defineProperty({}, key, { enumerable: true, get })) //讀取即拋錯者
+                for (let [k, o] of opts.entries()) {
+                    //另一鍵未給與另一鍵有效時相同
+                    for (let ext of [{}, { [other]: fpOk }]) {
+                        let opt = Object.defineProperties({ host: '127.0.0.1', port: 8290, fpInMd, retries: 0, ...ext }, Object.getOwnPropertyDescriptors(o))
+                        let r = await withFetchSpy(() => Promise.resolve(fakeRes()), () => cvMdTo(opt).then(() => 'resolved', (e) => e))
+                        assert.strict.deepEqual([r.value, r.calls.length], [msg, 0], `${key}[${k}]`)
+                        assert.strict.deepEqual(read(), kp, `${key}[${k}]`)
+                    }
+                }
+            }
+        })
+
+        it('fpOutDocx、fpOutHtml未給、undefined、null、空字串: 於md旁產出同名docx; 只給其一者只寫出該檔', async function() {
+            let fd = path.resolve(fdTmpRoot, 'out-default')
+            let fpInMd = path.resolve(fd, 'r.md')
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(fpInMd, '# t')
+            let res = () => new Response(JSON.stringify({ success: true, ms: 1, nAssets: 0, template: 'default', docx: { base64: Buffer.from('NEW DOCX').toString('base64') }, html: { base64: Buffer.from('NEW HTML').toString('base64') } }), { status: 200 })
+            let call = async (ext) => {
+                let r = await withFetchSpy(() => Promise.resolve(res()), () => cvMdTo({ host: '127.0.0.1', port: 8290, fpInMd, retries: 0, ...ext }))
+                let names = fs.readdirSync(fd).filter((v) => v !== 'r.md')
+                let texts = names.map((v) => fs.readFileSync(path.resolve(fd, v), 'utf8'))
+                names.forEach((v) => fs.unlinkSync(path.resolve(fd, v)))
+                return [JSON.parse(r.calls[0].opt.body).out, names, texts]
+            }
+            let exts = [{}]
+            for (let v of [undefined, null, '']) {
+                exts.push({ fpOutDocx: v }, { fpOutHtml: v }, { fpOutDocx: v, fpOutHtml: v })
+            }
+            for (let ext of exts) {
+                assert.strict.deepEqual(await call(ext), ['docx', ['r.docx'], ['NEW DOCX']], JSON.stringify(ext))
+            }
+            let fpA = path.resolve(fd, 'a.docx')
+            let fpB = path.resolve(fd, 'b.html')
+            assert.strict.deepEqual(await call({ fpOutDocx: fpA, fpOutHtml: '' }), ['docx', ['a.docx'], ['NEW DOCX']])
+            assert.strict.deepEqual(await call({ fpOutDocx: '', fpOutHtml: fpB }), ['html', ['b.html'], ['NEW HTML']])
+            assert.strict.deepEqual(await call({ fpOutDocx: fpA, fpOutHtml: fpB }), ['both', ['a.docx', 'b.html'], ['NEW DOCX', 'NEW HTML']])
+        })
+
         //請求主體: optMd2html、optHtml2docx為物件時才送出(否則不帶該鍵)
         it('optMd2html、optHtml2docx為物件時才送出, 否則請求不帶該鍵', async function() {
             let r1 = await withFetchSpy(() => Promise.resolve(fakeRes()), () => cvMdTo({ host: '127.0.0.1', port: 8291, fpInMd: './test/report.md', fpOutHtml, retries: 0, optMd2html: { linkBlank: true }, optHtml2docx: { imgRatioWidthMax: 0.5 } }))
@@ -286,6 +345,82 @@ describe('rmApiClient', function() {
             let resEmptyHtml = () => new Response(JSON.stringify({ success: true, ms: 1, nAssets: 1, template: 'default', out: 'html', html: { base64: '=' } }), { status: 200, headers: { 'content-type': 'application/json' } })
             await withFetchSpy(() => Promise.resolve(resEmptyHtml()), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8290, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => e === 'html is empty after being written'))
             await withFetchSpy(() => Promise.resolve(new Response('not json', { status: 502 })), () => assert.rejects(health({ host: '127.0.0.1', port: 8290 }), (e) => e === 'Invalid response from the conversion service http://***: HTTP 502'))
+        })
+
+        //R-SEC-3: 服務端之缺圖訊息為固定文字, 檔名只在missing; 用戶端附於訊息之後, 使用者才知道缺哪些
+        it('服務回覆之missing附於訊息之後: 只取非空白字串, 至多10個, 每個單行並以200字元為限; 沒有可列者訊息不變', async function() {
+            let base = 'Conversion failed: zz'
+            let many = Array.from({ length: 11 }, (v, k) => `p${k}.png`)
+            let cases = [
+                [undefined, base],
+                [null, base],
+                [[], base],
+                ['a.png', base],
+                [{ length: 1, 0: 'a.png' }, base],
+                [[1, null, {}, ['a.png'], '', '  '], base],
+                [['pics/a.png'], `${base} (pics/a.png)`],
+                [['pics/a.png', 1, ' ', 'b.png'], `${base} (pics/a.png, b.png)`],
+                [many.slice(0, 10), `${base} (${many.slice(0, 10).join(', ')})`],
+                [many, `${base} (${many.slice(0, 10).join(', ')}, ... (11 in total))`],
+                [[...many, 1, ''], `${base} (${many.slice(0, 10).join(', ')}, ... (11 in total))`],
+                [['x'.repeat(200)], `${base} (${'x'.repeat(200)})`],
+                [['x'.repeat(201)], `${base} (${'x'.repeat(200)}...)`],
+                [['a\r\nb\u2028c.png'], `${base} (a b c.png)`],
+            ]
+            for (let [missing, exp] of cases) {
+                let res = () => new Response(JSON.stringify({ missing, success: false, error: 'zz' }), { status: 500, headers: { 'content-type': 'application/json' } })
+                await withFetchSpy(() => Promise.resolve(res()), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8290, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => {
+                    assert.strict.equal(e, exp)
+                    return true
+                }))
+            }
+        })
+
+        //R-SEC-3: 服務可能是別人的, 而訊息常直接印到終端機; error與missing之處理相同
+        it('服務回覆之error與missing: 遮罩服務網址與權杖, 控制字元與雙向控制字元換為空白並壓成單行, error以2000字元為限; 一般文字不變', async function() {
+            let tk = 'tkZZSECRET42' //不以 token=… 之形式出現, 才測得到權杖有列入遮罩
+            let codes = []
+            let addRange = (a, b) => {
+                for (let c = a; c <= b; c++) {
+                    codes.push(c)
+                }
+            }
+            addRange(0x00, 0x1f) //控制字元(\p{Cc})
+            addRange(0x7f, 0x9f)
+            addRange(0x061c, 0x061c) //雙向控制字元
+            addRange(0x200e, 0x200f)
+            addRange(0x202a, 0x202e)
+            addRange(0x2066, 0x2069)
+            assert.strict.equal(codes.length, 77)
+            let general = '轉檔失敗: 圖「a_b-c (1).png」 👨\u200d👩\u200d👧 שלום [x] 50% <b> token header is required'
+            let cases = [
+                //error, missing, 預期之訊息(不含固定前綴)
+                ['\u001b[2J\u001b[31mfail\u001b[0m', ['\u001b[31ma.png\u001b[0m'], '[2J [31mfail [0m ([31ma.png [0m)'],
+                ['a\u0000b', ['a\u0000b.png'], 'a b (a b.png)'],
+                ['a\u0085b', ['a\u0085b.png'], 'a b (a b.png)'],
+                ['a\u202egnp.exe', ['a\u202egnp.exe'], 'a gnp.exe (a gnp.exe)'],
+                ['a\r\nb\n\n c\u2028d', ['a\nb.png'], 'a b c d (a b.png)'],
+                [codes.map((c, k) => `${k}${String.fromCharCode(c)}y`).join('|'), undefined, codes.map((c, k) => `${k} y`).join('|')],
+                [`refused ${tk} at http://127.0.0.1:8290/api`, [`${tk}.png`, 'http://127.0.0.1:8290/b.png'], 'refused *** at http://***/api (***.png, http://***/b.png)'],
+                //跨越截斷處之權杖不留前段
+                [`${'x'.repeat(1995)}${tk}`, [`${'x'.repeat(195)}${tk}`], `${'x'.repeat(1995)}*** (${'x'.repeat(195)}***)`],
+                ['x'.repeat(2000), undefined, 'x'.repeat(2000)],
+                ['x'.repeat(2001), undefined, `${'x'.repeat(2000)}...`],
+                [general, [general], `${general} (${general})`],
+                ['轉檔失敗', ['圖.png'], '轉檔失敗 (圖.png)'], //只有中文者亦為可顯示之文字
+                ['Failed to convert: an error occurred on the conversion service, please see the service log for details', undefined, 'Failed to convert: an error occurred on the conversion service, please see the service log for details'],
+                //沒有可顯示之文字者: error視為未給, missing不列也不計入
+                ['\u0000\u001b \u202e', ['\u0000', ' \u202e\u0007'], 'HTTP 500'],
+                [undefined, ['\u0000', 'a.png'], 'HTTP 500 (a.png)'],
+                [1, ['\u001b', ...Array.from({ length: 11 }, (v, k) => `${k}`)], 'HTTP 500 (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ... (11 in total))'],
+            ]
+            for (let [error, missing, exp] of cases) {
+                let res = () => new Response(JSON.stringify({ missing, success: false, error }), { status: 500, headers: { 'content-type': 'application/json' } })
+                await withFetchSpy(() => Promise.resolve(res()), () => assert.rejects(cvMdTo({ host: '127.0.0.1', port: 8290, token: tk, fpInMd: './test/report.md', fpOutHtml, retries: 0 }), (e) => {
+                    assert.strict.equal(e, `Conversion failed: ${exp}`)
+                    return true
+                }))
+            }
         })
 
     })
@@ -466,6 +601,21 @@ describe('rmApiClient', function() {
             await assert.rejects(cvMdTo({ host, port, token, fpInMd: fpMd, fpOutHtml }), (e) => e === '2 asset file(s) referenced in md do not exist: nope.png, nope2.png')
         })
 
+        it('cvMdTo 用戶端之掃描看不到之缺圖(參照式圖片、沒有引號之src): 由服務端擋下, 訊息列出檔名', async function() {
+            let fpMd = path.resolve(fdTmp, 'missing-service.md')
+            let msg = 'Conversion failed: the referenced asset does not exist, please make sure it is included in assets'
+            for (let [md, names] of [
+                ['![a][p1]\n\n[p1]: pics/a.png\n', 'pics/a.png'],
+                ['<img src=pics/b.png>\n', 'pics/b.png'],
+                ['![a][p1] ![b][p2]\n\n[p1]: pics/a.png\n[p2]: b.png\n', 'pics/a.png, b.png'],
+            ]) {
+                fs.writeFileSync(fpMd, md, 'utf8')
+                await assert.rejects(cvMdTo({ host, port, token, fpInMd: fpMd, fpOutHtml }), (e) => {
+                    assert.strict.equal(e, `${msg} (${names})`)
+                    return true
+                })
+            }
+        })
 
         it('cvMdTo fpInTemp 以base64夾帶模板(template=request)', async function() {
             let r = await cvMdTo({ host, port, token, fpInMd: './test/report.md', fpOutHtml, fpInTemp: './src/templates/temp.docx' })
@@ -479,7 +629,38 @@ describe('rmApiClient', function() {
         })
 
         it('cvMdTo token錯誤', async function() {
-            await assert.rejects(cvMdTo({ host, port, token: 'bad', fpInMd: './test/report.md', fpOutHtml }), (e) => e === 'Conversion failed: unauthorized: a valid x-api-token header is required')
+            await assert.rejects(cvMdTo({ host, port, token: 'bad', fpInMd: './test/report.md', fpOutHtml }), (e) => e === 'Conversion failed: unauthorized')
+        })
+
+        it('cvMdTo 請求超過服務之大小上限: 取得服務之訊息', async function() {
+            let srvSmall = await rmApiServer({ port: 0, host, token, maxMb: 0.001, dirWork: path.resolve(fdTmpRoot, 'work-small') })
+            try {
+                await assert.rejects(cvMdTo({ host, port: srvSmall.server.info.port, token, fpInMd: './test/report.md', fpOutHtml }), (e) => e === 'Conversion failed: payload too large')
+            }
+            finally {
+                await srvSmall.stop()
+            }
+        })
+
+        //服務已受理至上限: 用戶端取得服務之訊息, 不自行重試(由使用端決定)
+        it('cvMdTo 服務滿額: 取得服務之訊息, 只送出1次請求', function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let r = runServerWithFake(async ({ path, load, start, hold, waitQueue, dirWork, params }) => {
+                await hold()
+                let s = await start({ maxQueue: 0 })
+                s.post({ md: '# t', out: 'docx' }).catch(() => {}) //占用唯一之名額, 於佇列內等候
+                await waitQueue(2)
+                let nReq = 0
+                s.srv.server.listener.on('request', () => {
+                    nReq += 1
+                })
+                let { default: client } = await load('rmApiClient.mjs')
+                let err = await client.cvMdTo({ host: '127.0.0.1', port: s.srv.server.info.port, fpInMd: params, fpOutHtml: path.join(dirWork, 'a.html') }).then(() => 'done', (e) => e)
+                return { err, nReq }
+            }, { dirWork: path.resolve(fdTmpRoot, 'work-full'), params: path.resolve('./test/report.md') })
+            assert.strict.deepEqual(r, { err: 'Conversion failed: too many conversions are waiting', nReq: 1 })
         })
 
         it('cvMdTo 連不上: retries=0不重試', async function() {

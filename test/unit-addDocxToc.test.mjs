@@ -1,9 +1,12 @@
 import fs from 'fs'
 import path from 'path'
+import { pathToFileURL } from 'url'
 import assert from 'assert'
 import addDocxToc, { psScript, execPs, fromClixml } from '../src/addDocxToc.mjs'
 import * as AT from '../src/addDocxToc.mjs' //新增之具名匯出(readTimeoutMs)以命名空間取得, 使改前之src仍可載入而只紅新案
-import { parts, buildDocx, getSectFinal } from './tools/docxFixture.mjs'
+import { prepDocxToc } from '../src/docxToc.mjs'
+import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
+import { parts, buildDocx, getSectFinal, simulateWordToc } from './tools/docxFixture.mjs'
 import { sha, nTmpToc, bodyWord, snapPs1 } from './tools/tocFixture.mjs'
 
 
@@ -82,7 +85,7 @@ describe('addDocxToc', function() {
         this.timeout(120000)
         let bq = String.fromCharCode(96)
         let pairs = [
-            ['D:\\opensrc\\a b\\plain.docx', 'D:\\opensrc\\a b\\plain-out.docx'],
+            ['D:\\data\\a b\\plain.docx', 'D:\\data\\a b\\plain-out.docx'],
             ['D:\\開源 資料夾\\報告 測試.docx', 'D:\\開源 資料夾\\輸出 測試.docx'],
             ['D:\\x\\q"uote.docx', `D:\\x\\a&b^c%PATH%!d;e,f=g'h${bq}i$j.docx`],
         ]
@@ -189,6 +192,165 @@ describe('addDocxToc', function() {
         let h = sha(fp)
         await assert.rejects(addDocxToc(fp), (e) => e === 'Failed to prepare the TOC: the document has 2 sections, renumbering pages requires a document of 1 section (set pageNumbers to false to keep the sections)')
         assert.strict.equal(sha(fp), h)
+    })
+
+    //fpDocx 須為一般檔案: 連結不讀不寫. 建立檔案之符號連結須另有權限, 故以替身令狀態查詢回報為連結
+    it('fpDocx本身為連結時視為不存在, 不讀不寫', async function() {
+        let fp = path.resolve(fdTmp, 'link.docx')
+        fs.writeFileSync(fp, buildDocx(cover() + body('沒有標題'))) //沒有標題者即使未被擋下亦不使用 Word
+        let h = sha(fp)
+        assert.strict.equal((await addDocxToc(fp)).skip.startsWith('no heading '), true) //對照: 同一檔不是連結時會處理
+        let lstatOri = fs.lstatSync
+        let n = 0
+        fs.lstatSync = (f, ...a) => {
+            let s = lstatOri(f, ...a)
+            if (path.resolve(String(f)) === fp) {
+                n++
+                s.isFile = () => false
+                s.isSymbolicLink = () => true
+            }
+            return s
+        }
+        try {
+            await assert.rejects(addDocxToc(fp), (e) => e === 'fpDocx does not exist')
+        }
+        finally {
+            fs.lstatSync = lstatOri
+        }
+        assert.strict.equal(n > 0, true) //替身確有生效
+        assert.strict.equal(sha(fp), h)
+    })
+
+})
+
+
+//R-OUT-1: 核對通過後覆寫原檔, 先複製為同夾之暫存檔再改名取代(wsemi fsCopyFileSafe)
+//  於子程序內以假函數代替 powershell.exe(不啟動 Word), 系統暫存夾改指測試夾
+describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
+
+    //check, 非Windows時addDocxToc一律reject
+    if (process.platform !== 'win32') {
+        return
+    }
+
+    let fdTmp = path.resolve('./test/_tmp/unit-addDocxToc-overwrite')
+    let fpOri = path.resolve(fdTmp, 'ori.docx')
+    let fpNew = path.resolve(fdTmp, 'new.docx')
+    let shaOri = ''
+    let shaNew = ''
+
+    before(function() {
+        fs.mkdirSync(fdTmp, { recursive: true })
+        fs.writeFileSync(fpOri, buildDocx(cover() + bodyWord))
+        let prep = prepDocxToc(new Uint8Array(fs.readFileSync(fpOri)), {})
+        fs.writeFileSync(fpNew, simulateWordToc(prep.u8, prep.info)) //Word 更新後之 docx, 可通過核對
+        shaOri = sha(fpOri)
+        shaNew = sha(fpNew)
+        assert.strict.notEqual(shaOri, shaNew)
+    })
+
+    after(function() {
+        fs.rmSync(fdTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+    })
+
+    //run: 於子程序內對 <fdTmp>/<name>/a.docx 執行 addDocxToc
+    //  複製(fs.copyFileSync 與 fs.promises.copyFile)與改名(fs.renameSync)各記其引數; patch 為程式文字, 可設定 onCopy、onRename 取代實際之動作(ori 為原函數)
+    //  Atomics.wait 換成只記毫秒數而不等待
+    //  回傳 { r, err, copy, rename, waits } 與執行後之 names(原檔所在資料夾之內容)、tmps(系統暫存夾之內容)
+    let run = (name, patch = '') => {
+        let fd = path.resolve(fdTmp, name)
+        let fdSys = path.resolve(fdTmp, `${name}-sys`)
+        fs.mkdirSync(fd)
+        fs.mkdirSync(fdSys)
+        let fp = path.resolve(fd, 'a.docx')
+        fs.writeFileSync(fp, fs.readFileSync(fpOri))
+        let script = [
+            `let { default: fs } = await import('node:fs')`,
+            `let { default: addDocxToc } = await import(process.env.T_MOD)`,
+            `let fp = process.env.T_FP`,
+            `let copy = [], rename = [], waits = []`,
+            `let finish = (o) => fs.writeSync(1, '@@RESULT@@' + JSON.stringify({ ...o, copy, rename, waits, nWord: globalThis.fakeWordCalls }))`,
+            `let ori = { copy: fs.copyFileSync, rename: fs.renameSync }`,
+            `let onCopy = (...a) => ori.copy.apply(fs, a)`,
+            `let onRename = (...a) => ori.rename.apply(fs, a)`,
+            patch,
+            `fs.copyFileSync = (...a) => { copy.push(a.slice(0, 2)); return onCopy(...a) }`,
+            `fs.promises.copyFile = async (...a) => { copy.push(a.slice(0, 2)); return onCopy(...a) }`,
+            `fs.renameSync = (...a) => { rename.push(a.slice(0, 2)); return onRename(...a) }`,
+            `Atomics.wait = (a, i, v, ms) => { waits.push(ms); return 'timed-out' }`,
+            `let r = null, err = null`,
+            `await addDocxToc(fp).then((v) => { r = v }, (e) => { err = e })`,
+            `finish({ r, err })`,
+        ].join('\n')
+        let o = runWithFakeHtml2docx(script, {
+            fpWordDocx: fpNew,
+            env: { T_MOD: pathToFileURL(path.resolve('./src/addDocxToc.mjs')).href, T_FP: fp, TEMP: fdSys, TMP: fdSys },
+        })
+        assert.strict.equal(o.nWord, 1) //確已走到 Word 更新之後
+        return { ...o, fd, fp, fdSys, names: fs.readdirSync(fd).sort(), tmps: fs.readdirSync(fdSys) }
+    }
+
+    //half: 複製只寫出一半內容
+    let half = `let half = (a, b) => { let u = fs.readFileSync(a); fs.writeFileSync(b, u.subarray(0, u.length >> 1)); return u.length >> 1 }`
+
+    it('成功: 複製為同夾之暫存檔再改名取代原檔, 內容為更新後者, 不留暫存檔', function() {
+        let o = run('ok')
+        assert.strict.equal(o.err, null)
+        assert.strict.deepEqual([o.r.skip, o.r.lists, o.r.toc, o.r.tab, o.r.pages], ['', ['toc', 'tab'], 3, 2, 4])
+        assert.strict.equal(sha(o.fp), shaNew)
+        assert.strict.deepEqual([o.names, o.tmps, o.waits], [['a.docx'], [], []])
+        assert.strict.equal(o.copy.length, 1)
+        let [src, dst] = o.copy[0]
+        assert.strict.deepEqual([path.dirname(src), path.basename(src).startsWith('wmd2docx_toc_out_')], [o.fdSys, true])
+        assert.strict.deepEqual([path.dirname(dst), dst === o.fp], [o.fd, false]) //不直接寫入原檔
+        assert.strict.deepEqual(o.rename, [[dst, o.fp]])
+    })
+
+    it('寫到一半而行程中止: 原檔不變', function() {
+        let o = run('killed', `${half}; onCopy = (a, b) => { finish({ nHalf: half(a, b) }); process.exit(0) }`)
+        assert.strict.equal(sha(o.fp), shaOri)
+        //前提: 確有寫出一半之內容, 留於同夾之暫存檔
+        let rest = o.names.filter((v) => v !== 'a.docx')
+        assert.strict.equal(rest.length, 1)
+        assert.strict.equal(rest[0].startsWith('a.docx.') && rest[0].endsWith('.tmp'), true, rest[0])
+        assert.strict.deepEqual([o.nHalf > 0, fs.statSync(path.resolve(o.fd, rest[0])).size], [true, o.nHalf])
+    })
+
+    it('寫到一半而失敗: 訊息只含錯誤碼而不含路徑, 原檔不變, 不留暫存檔, 不重試', function() {
+        let o = run('nospace', `${half}; onCopy = (a, b) => { half(a, b); throw Object.assign(new Error('ENOSPC: no space left on device, copyfile ' + a + ' -> ' + b), { code: 'ENOSPC', path: a, dest: b }) }`)
+        assert.strict.deepEqual([o.r, o.err], [null, 'can not write docx: operation failed (code ENOSPC)'])
+        assert.strict.equal(sha(o.fp), shaOri)
+        assert.strict.deepEqual([o.names, o.tmps, o.waits], [['a.docx'], [], []])
+    })
+
+    it('原檔暫時無法取代: 同步等待後重試至多9次(合計2250毫秒); 仍失敗則reject, 原檔不變, 不留暫存檔', function() {
+        let busy = (n) => `onRename = (a, b) => { if (rename.length <= ${n}) { throw Object.assign(new Error('EBUSY: resource busy or locked, rename ' + a + ' -> ' + b), { code: 'EBUSY' }) } return ori.rename.call(fs, a, b) }`
+        let waits = [50, 100, 150, 200, 250, 300, 350, 400, 450]
+        let o1 = run('busy9', busy(9))
+        assert.strict.deepEqual([o1.err, sha(o1.fp), o1.names, o1.waits], [null, shaNew, ['a.docx'], waits])
+        let o2 = run('busy10', busy(10))
+        assert.strict.deepEqual([o2.r, o2.err], [null, 'can not write docx: operation failed (code EBUSY)'])
+        assert.strict.equal(sha(o2.fp), shaOri)
+        assert.strict.deepEqual([o2.names, o2.tmps, o2.waits], [['a.docx'], [], waits])
+    })
+
+    it('處理期間原檔被換成連結: 不經連結寫入, 亦不取代連結', function() {
+        //目錄連結不需另有權限即可建立; 於複製當下換掉原檔
+        let fdReal = path.resolve(fdTmp, 'link-real')
+        fs.mkdirSync(fdReal)
+        fs.writeFileSync(path.resolve(fdReal, 'keep.txt'), 'keep')
+        let o = run('link', `onCopy = (a, b) => { ori.rename.call(fs, fp, fp + '.moved'); fs.symlinkSync(${JSON.stringify(fdReal)}, fp, 'junction'); return ori.copy.call(fs, a, b) }`)
+        try {
+            assert.strict.deepEqual([o.r, o.err], [null, 'can not write docx: invalid fpTar: must be a file or not exist'])
+            assert.strict.equal(fs.lstatSync(o.fp).isSymbolicLink(), true)
+            assert.strict.deepEqual(fs.readdirSync(fdReal), ['keep.txt'])
+            assert.strict.equal(sha(`${o.fp}.moved`), shaOri)
+            assert.strict.deepEqual([o.names, o.tmps], [['a.docx', 'a.docx.moved'], []])
+        }
+        finally {
+            fs.unlinkSync(o.fp) //先拆連結
+        }
+        assert.strict.equal(fs.readFileSync(path.resolve(fdReal, 'keep.txt'), 'utf8'), 'keep')
     })
 
 })

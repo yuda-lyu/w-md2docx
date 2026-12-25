@@ -550,12 +550,12 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
         let fpsWrite = []
         let fpsCopy = []
         let writeOri = fs.writeFileSync
-        let copyOri = fs.promises.copyFile
+        let copyOri = fs.copyFileSync
         fs.writeFileSync = (f, ...a) => {
             fpsWrite.push(String(f))
             return writeOri(f, ...a)
         }
-        fs.promises.copyFile = (f, ...a) => {
+        fs.copyFileSync = (f, ...a) => {
             fpsCopy.push(String(f))
             return copyOri(f, ...a)
         }
@@ -570,7 +570,7 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
         }
         finally {
             fs.writeFileSync = writeOri
-            fs.promises.copyFile = copyOri
+            fs.copyFileSync = copyOri
         }
         assert.strict.equal(nTmpToc(), n0)
         assert.strict.equal(snapPs1(), s0) //Word 以 PowerShell 腳本驅動, 腳本帶於命令列, 系統暫存夾與套件目錄不得新增 .ps1

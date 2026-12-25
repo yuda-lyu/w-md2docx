@@ -23,10 +23,10 @@ A tool for Markdown to Docx.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WMd2docx.cvMdToDocx | fpInMd, fpOutDocx, [opt], [opt.imgFdLimit], [opt.fpInTemp], [opt.fpOutHtml], [opt.optMd2html], [opt.optHtml2docx], [opt.keepCaption], [opt.toc] | Markdown檔轉Docx檔 |
-| WMd2docx.cvMdTo | [opt], [opt.md], [opt.mdBase64], [opt.name], [opt.out], [opt.assets], [opt.dirWork], [opt.fpInTemp], [opt.imgFdLimit], [opt.optMd2html], [opt.optHtml2docx], [opt.keepWork], [opt.keepCaption], [opt.toc] | Markdown內容轉Html與Docx內容 |
-| WMd2docx.addDocxToc | fpDocx, [opt], [opt.labels], [opt.titles], [opt.frontHeadings], [opt.maxLevels], [opt.titleStyle], [opt.headStyles], [opt.pageNumbers], [opt.keepLines], [opt.keepWithObject], [opt.replaceTocStyles], [opt.timeoutMs] | 於docx添加章節目錄、圖目錄、表目錄並重編頁碼 |
-| WMd2docx.rmApiServer | [opt], [opt.port], [opt.host], [opt.token], [opt.maxMb], [opt.dirTemplates], [opt.dirWork], [opt.templateDef], [opt.autoStart], [opt.keepWork], [opt.logDetail], [opt.funLog] | 建立並啟動Markdown轉Html/Docx之API服務 |
+| WMd2docx.cvMdToDocx | fpInMd, fpOutDocx, [opt], [opt.imgFdLimit], [opt.fpInTemp], [opt.fpOutHtml], [opt.optMd2html], [opt.optHtml2docx], [opt.keepCaption], [opt.toc], [opt.queueTimeoutMs] | Markdown檔轉Docx檔 |
+| WMd2docx.cvMdTo | [opt], [opt.md], [opt.mdBase64], [opt.name], [opt.out], [opt.assets], [opt.dirWork], [opt.fpInTemp], [opt.imgFdLimit], [opt.optMd2html], [opt.optHtml2docx], [opt.keepWork], [opt.keepCaption], [opt.toc], [opt.queueTimeoutMs] | Markdown內容轉Html與Docx內容 |
+| WMd2docx.addDocxToc | fpDocx, [opt], [opt.labels], [opt.titles], [opt.frontHeadings], [opt.maxLevels], [opt.titleStyle], [opt.headStyles], [opt.pageNumbers], [opt.keepLines], [opt.keepWithObject], [opt.replaceTocStyles], [opt.timeoutMs], [opt.queueTimeoutMs] | 於docx添加章節目錄、圖目錄、表目錄並重編頁碼 |
+| WMd2docx.rmApiServer | [opt], [opt.port], [opt.host], [opt.token], [opt.maxMb], [opt.dirTemplates], [opt.dirWork], [opt.templateDef], [opt.autoStart], [opt.keepWork], [opt.maxQueue], [opt.queueTimeoutMs], [opt.wordTimeoutMs], [opt.logDetail], [opt.funLog] | 建立並啟動Markdown轉Html/Docx之API服務 |
 
 <!-- wpt:api:end -->
 
@@ -89,14 +89,20 @@ test()
 ```alias
 import WMd2docx from 'w-md2docx/src/WMd2docx.mjs'
 
+let token = process.env.WMD2DOCX_TOKEN
+if (!token) {
+    throw new Error('WMD2DOCX_TOKEN is not set') //without a token the service does not verify requests
+}
+
 //server (Windows with Microsoft Word)
-let { server } = await WMd2docx.rmApiServer({ port: 22000, token: '' })
+let { server } = await WMd2docx.rmApiServer({ port: 22000, token })
 console.log(`listening on ${server.info.uri}`)
 
-//client (any machine)
+//client (any machine), with the same token
 let r = await WMd2docx.rmApiClient.cvMdTo({
     host: '127.0.0.1',
     port: 22000,
+    token,
     fpInMd: './test/report.md',
     fpOutDocx: './test/report.docx',
 })
@@ -104,30 +110,61 @@ console.log(r)
 // => { ms: 6532, nAssets: 1, template: 'default', docx: { fp: '...', size: 40960 } }
 ```
 
+> When `token` is not given, the service does not verify requests and anyone who can connect can use it. An environment variable that is not set is `undefined`, which counts as not given, so check that it has a value before passing it, as above.
+
 #### Security and input checks of the service and the client:
 > The messages of the checks below name the option and what it must be, never the value given (a token, a path or a URL is not echoed).
 
-- `token` of `rmApiServer`: `undefined`, `null` or `''` turns the authentication off. Leading and trailing spaces are removed. A token that is not a string, or only whitespace, rejects with `invalid opt.token: must be an empty string or a string that is not only whitespace`. The `x-api-token` header is compared through the SHA-256 digests of both sides with `crypto.timingSafeEqual`, so the time taken does not depend on how many characters match.
+- `token` of `rmApiServer`: `undefined`, `null` or `''` turns the verification off, and one warning is printed at the start (`[w-md2docx rmApiServer] no verification is set, …`; with `funLog` it goes there instead). Leading and trailing spaces are removed. A token that is not a string, or only whitespace, rejects with `invalid opt.token: must be an empty string or a string that is not only whitespace`, and one with spaces, with characters outside visible ASCII or longer than 4096 characters rejects with `createServGate: invalid opt.token: must be a string of 1 to 4096 visible ASCII characters without spaces`. With a token, `/api/health`, `/api/selftest` and `/api/convert` require it in the `x-api-token` header; it is checked before the body is read, and the time taken does not depend on how many characters match. `GET /` is public. Browsers may call the service from any origin.
 - The other options of `rmApiServer` reject before anything is started or created when they are given but invalid: `port` (an integer from 0 to 65535, 0 lets the system choose), `host` (a non-empty string, default `0.0.0.0`), `dirWork` (a path without NUL, `''` for the default). An `opt` that is not a plain object rejects with `invalid opt: must be a readable object`. `maxMb` must be a positive number up to 8589934591 (so that the limit in bytes stays a safe integer), otherwise 256 is used.
+- Three limits keep a single service from being filled up by many or large requests. An invalid value gives the default, not "no limit":
+
+| Option of `rmApiServer` | Default | Limits | When exceeded |
+|---|---|---|---|
+| `maxQueue` | 20 | the conversions accepted besides the one in progress (html and the self test count too; 0 accepts one at a time) | 503 `too many conversions are waiting` as soon as the body of the request has arrived; a self test reads the state of the machine first, which can take up to about 8 seconds |
+| `queueTimeoutMs` | 300000 | each wait for Word, which converts one document at a time | 503 `the conversion did not start in time`, and the conversion is not run |
+| `wordTimeoutMs` | 1800000 | each use of Word (the conversion, and the update of the tables of contents); a request can not change it | 500; the next conversions go on. The `WINWORD` process may remain, see `winwordProcesses` of `GET /api/health` |
+
+- Every accepted conversion keeps its request in memory, up to `1 + maxQueue` of them, so lower `maxQueue` when you raise `maxMb`. `maxQueue` counts accepted conversions only: requests that are still uploading are not counted, and their bodies take memory too. When many clients upload at the same time, lower `maxMb` or limit the number of connections at a proxy in front of the service. Keep `queueTimeoutMs` plus `wordTimeoutMs` under 3 hours, because the service removes its job folders older than 6 hours. A request with `toc` may wait twice, so `timeoutMs` of the client must be greater than two waits plus the conversion; with the defaults of both sides, the client may time out first. `GET /api/health` shows `pending` (the conversions of this service that are not finished), `maxQueue` and `queue` (the Word queue of the whole process).
+- At the start and then every hour, the service removes what it left in `dirWork` more than 6 hours ago: folders named `job_<16 letters or digits>` and files named `tmpl_<digits>.<8 letters or digits>.docx`, and the names used up to `1.0.90` (`job_<13 digits>_<1 to 6 lowercase letters or digits>`, and the same after `tmpl_` with `.docx`). The whole name and the kind (folder or file) must match; anything else in `dirWork` is never removed, however similar its name is. When the cleanup at the start fails, the service does not start; when a later one fails, it is logged (see below) and tried again an hour later. `dirWork` and `dirTemplates` may themselves be links to folders.
 - `optMd2html` and `optHtml2docx` of `POST /api/convert` only pass the layout keys listed at the head of `src/utils.mjs` (`keysMd2htmlReq`, `keysHtml2docxReq`, each key with its reason). Any other key is ignored without an error:
 
 | Request key | Passed keys | Ignored keys and why |
 |---|---|---|
 | `optMd2html` | `linkBlank`, `tableHorizontalAlignmentCenter`, `tableBorderColor`, `fontFamilies`, `fontSizeUnit`, `fontSizeScale`, `fontSizeDef`, `fontSizeH1` … `fontSizeH6`, `fontSizeP`, `fontSizeTab`, `fontSizeCode`, `textAlignH1` … `textAlignH6`, `imgWidthMax` | `htmlTemp` (the html shell handed to Word, which may refer to local or network resources), `imgConvertToBase64` (decided by the service), `funProcFpOut`, `funWalkTokens`, `mergeStyle` (functions or internal keys), and keys not listed |
-| `optHtml2docx` | `fontFamilies`, `imgRatioWidthMax`, `imgRatioHeightMax`, `imgHeightReserveLines` | `fpInTemp` (a path on the service, templates are given by `templateName` or `templateBase64`), `timeout`, `saveRetryCount`, `saveRetryInterval` (they control how long Word is held, a request could keep Word busy or interrupt it over and over), and keys not listed |
+| `optHtml2docx` | `fontFamilies`, `imgRatioWidthMax`, `imgRatioHeightMax`, `imgHeightReserveLines` | `fpInTemp` (a path on the service, templates are given by `templateName` or `templateBase64`), `timeout`, `saveRetryCount`, `saveRetryInterval` (how long Word may be used is decided by the service, see `wordTimeoutMs`), and keys not listed |
 
 - `mdBase64`, `templateBase64` (or `template.base64`) and `assets[i].base64` must be base64 without spaces or line breaks, otherwise 400. `templateBase64` (`template.base64`) and `assets[i].base64` may start with a `data:…;base64,` prefix, `mdBase64` may not. `assets[i].path` must be a relative path inside the work folder; every asset is checked before any of them is written.
 - The `md` of a request may only load the pictures given in `assets`, `data:` URIs and anchors (`#…`). A picture given by an absolute path, a UNC path, a relative path leaving the work folder, a URL (also `//…`) or `file:`, and any other loadable reference to anything but `data:` (`srcset`, audio or video, `href` of svg, `background`, `url()` in a `style` attribute), returns 400 with `invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)`. The file is not read, nothing is connected to and Word is not started. Links (`<a href>`) are not limited. The check is the `imgFdLimit` of `w-md2html`; `cvMdToDocx` and `cvMdTo` called directly do not limit by default, give `imgFdLimit: true` (the folder of the Markdown file, or the job folder) or a folder when the Markdown comes from an untrusted source.
 - What the limit does not cover: the content of a picture file given in `assets` (an SVG may name other resources inside itself; with Word and a recording local server such references were not loaded, see `sgud/rule/rulebook_limit.md`), and a template given with `templateBase64` (`template.base64`), whose external relationships (for example linked pictures) are not checked. Accept templates only from trusted clients, or leave the choice to `templateName`.
 - `w-md2html` prints `warning: N reference(s) match no figure/table name: …` through `console.log` (the text comes from the Markdown of the request); `logDetail` and `funLog` do not control this line.
 - `keepWork` and `keepTmp` of a request are ignored. The work folder of every job is removed unless the service was created with `keepWork: true` (for debugging).
-- A request whose target is a URL without a path (for example `x://host`) returns 400 with `invalid request target: must contain a path`, whether or not a `token` is set. Requests with a path are not affected.
-- Responses: 400 for invalid input (`md is empty`, `invalid …`), 401 for a missing or wrong token, 500 for a failed conversion. A 500 returns `Failed to convert: an error occurred on the conversion service, please see the service log for details` (also a failed `GET /api/selftest`), except for the messages that hold no path of the service: missing referenced files, a result too large for base64 in one JSON string, and pictures too large to embed as base64. The reason is logged on the service with a fixed vocabulary only (the stage `md2html`, `html2docx`, `keepCaption`, `toc` or `other`, and the error type); `logDetail: true` adds the original message (which holds paths of the service; the token is masked), and `funLog(label, safe, detail)` receives them instead of the console.
+- Every failure of a request that reaches the service is answered with `{ success: false, error }`. A failed `GET /api/selftest` also has `ms` and `env`, and a missing picture also has `missing`. A request that is not valid HTTP, an HTTP/1.1 request without a `Host` header, headers that are too long and an unknown value of `Expect` do not reach it: Node answers them itself with 400 or 417, without a JSON body, and they are not logged. `Range` is ignored, an answer is always complete. Use the status to tell the failures apart:
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | the message of the check, such as `md is empty: …` or `invalid …` | invalid input |
+| 400 | `bad request` | the body is not valid JSON or its compression is broken, the `Cookie` header is malformed (checked before the token), or the request target has no path |
+| 401 | `unauthorized` | the token is missing or wrong |
+| 403 | `forbidden host` | the request target is a full URL whose host is not the one of the `Host` header, or the `Host` header is repeated or malformed |
+| 403 | `forbidden` | a route added to the running server without `server.app.gate.route` |
+| 404 | `not found` | an unknown path, or a method the path does not have, with or without a token |
+| 413 | `payload too large` | the body is larger than `maxMb` |
+| 415 | `unsupported media type` | the body is not `application/json` |
+| 500 | `Failed to convert: an error occurred on the conversion service, please see the service log for details` | a failed conversion |
+| 500 | `the referenced asset does not exist, please make sure it is included in assets` | `md` names a picture that is not in `assets`; the relative names are listed in `missing` |
+| 500 | `the result is too large …` or `… images are too large to embed as base64 …` | see Pictures and size limits below |
+| 500 | `internal server error` | an unexpected error |
+| 503 | `too many conversions are waiting` or `the conversion did not start in time` | see the limits above; try again later |
+
+- The whole request must arrive within about 300 seconds, otherwise it is answered with 400 `bad request`, whether the client stopped sending or was only slow. To allow more time, set `server.listener.requestTimeout` (in milliseconds) of the returned `server`. A body that is too large or of the wrong type is cut off earlier when it does not arrive completely (the service closes the connection after 60 seconds without an answer), and so is one sent to an unknown path (after 10 seconds). A request without a valid token is answered without reading its body, so a client sending a large file may only see a closed connection. When a large upload is cut off, check the token first, then whether the size is over `maxMb`.
+- Every 5xx is logged once with `console.error` as `[w-md2docx rmApiServer] request failed` and `{ kind, reason, status, route, errType, errCode }` (the last two only when there are any), which holds fixed words only; a 4xx is not logged, except the 403 of a route that was not added through the gate (`kind` `undeclared`). `kind` is `busy`, `queueTimeout`, `assetMissing`, `resultTooLarge`, `imagesTooLarge`, `md2htmlFailed`, `html2docxFailed`, `keepCaptionFailed`, `tocFailed`, `convertFailed`, or a name of `w-serv-gate` such as `handlerError`. `logDetail: true` prints the original `Error` with its stack instead (it may hold paths of the service; the token is masked, and the paths of file system errors are shown as `***`). `funLog(label, safe, detail)` receives everything instead of the console, the 4xx, the warning about a missing token and a failed cleanup too: `safe` is the object above, and `detail` is the masked `Error`, or `undefined` when there is none, so read it as `detail?.message`. A failed hourly cleanup is not part of a request: its label is `[w-md2docx rmApiServer] cleanup failed` and its object is `{ kind: 'cleanFailed', errType, errCode }`, without `status`.
+- To add a route to the same server, use `server.app.gate.route({ method, path, gate, handler })` of the returned `server`, with `gate: 'login'` (requires the token) or `gate: 'public'`. `server.app.gate.table()` lists the registered routes. A route added with `server.route` keeps the server from starting, or is answered with 403 when it is added later.
 - `rmApiServer` returns `settings` with a set token as `***`.
-- `rmApiClient`: `url` must be an http or https URL (`''` counts as not given) without a username or password (also one given through `host`), `port` an integer from 1 to 65535 (also `WMD2DOCX_PORT`, where `''` counts as not set); when given but invalid they reject without connecting. `token` (and `WMD2DOCX_TOKEN`) is trimmed, and a token of whitespace only counts as not given. `timeoutMs` must be an integer from 1 to 2147483647 and `retries` an integer from 0 up, otherwise the default is used (600000 and 3; 20000 for `health`). The retries wait 3, 8 and 15 seconds (15 afterwards) and a timeout is not retried. The URL of the service appears masked (`http://***`) in the messages and in the retry lines printed by `console.log`, and a local file that does not exist is reported without its path (`fpInMd does not exist`).
+- `rmApiClient`: `url` must be an http or https URL (`''` counts as not given) without a username or password (also one given through `host`), `port` an integer from 1 to 65535 (also `WMD2DOCX_PORT`, where `''` counts as not set); when given but invalid they reject without connecting. `fpOutDocx` and `fpOutHtml` of `cvMdTo` reject in the same way when they are given but are not a path (not a string, only whitespace, or with NUL): nothing is sent or written, and the default place next to `fpInMd` is not used instead. `undefined`, `null` and `''` count as not given. `token` (and `WMD2DOCX_TOKEN`) is trimmed, and a token of whitespace only counts as not given. `timeoutMs` must be an integer from 1 to 2147483647 and `retries` an integer from 0 up, otherwise the default is used (600000 and 3; 20000 for `health`). The retries wait 3, 8 and 15 seconds (15 afterwards) and a timeout is not retried. The URL of the service appears masked (`http://***`) in the messages and in the retry lines printed by `console.log`, and a local file that does not exist is reported without its path (`fpInMd does not exist`). When the service answers with `missing`, the names are added to the message, at most 10 of them and 200 characters each: `Conversion failed: the referenced asset does not exist, please make sure it is included in assets (pics/a.png, b.png)`. `cvMdTo` shows the `error` of the service and these names on one line: the URL of the service and the token in them are masked, control characters and bidirectional controls become spaces, and the `error` is cut to 2000 characters.
 
 #### Tables of contents:
-> Give `toc: true` (or a settings object) to `cvMdToDocx`, `cvMdTo` or `rmApiClient.cvMdTo`, or call `addDocxToc` on a docx just converted. Word computes the entries and page numbers, so it also requires `Windows` with `Microsoft Word` and `powershell.exe`, and the conversions and the TOC updates share one queue.
+> Give `toc: true` (or a settings object) to `cvMdToDocx`, `cvMdTo` or `rmApiClient.cvMdTo`, or call `addDocxToc` on a docx just converted. Word computes the entries and page numbers, so it also requires `Windows` with `Microsoft Word` and `powershell.exe`, and the conversions and the TOC updates share one queue. `queueTimeoutMs` of `cvMdTo`, `cvMdToDocx` and `addDocxToc` limits each wait in this queue (not limited by default); when it runs out, the call rejects with `the conversion did not start in time` at the end of the message and Word is not used.
 ```alias
 import WMd2docx from 'w-md2docx/src/WMd2docx.mjs'
 
@@ -150,7 +187,8 @@ console.log(r.toc)
 - A Markdown file whose title is the only `#` heading lists the title as the first entry and starts the body from it. Write the title as a non-heading paragraph (e.g. `<div pretitle>`) to keep it on the cover.
 - The entries use the font of the first heading. `replaceTocStyles: false` keeps the `toc N` and `table of figures` styles of the template.
 - A document without headings is not changed and `toc.skip` tells why. Otherwise any mismatch rejects: `addDocxToc` leaves the docx unchanged, and `cvMdToDocx` deletes the docx it has just converted.
-- The service ignores `toc.timeoutMs` of a request, and `rmApiClient.cvMdTo` rejects without writing the docx when the service does not report the TOC result (a service without TOC support).
+- `addDocxToc` writes the new docx as a temporary file in the same folder and renames it over the old one, so the old docx stays complete when the writing fails or is interrupted. Close the docx in other programs first: it can not be replaced while another program has it open, even only for reading (see item 45 of Breaking changes).
+- The service ignores `toc.timeoutMs` and `toc.queueTimeoutMs` of a request (see `wordTimeoutMs` and `queueTimeoutMs` of `rmApiServer`), and `rmApiClient.cvMdTo` rejects without writing the docx when the service does not report the TOC result (a service without TOC support).
 - Word is driven through COM by Windows PowerShell 5.1 (`powershell.exe`, built into Windows), so the TOC needs `Windows`, `Microsoft Word` and `powershell.exe`. The script is passed on the command line (`-EncodedCommand`) and is never written to a file, because a stand-alone script file may be quarantined by antivirus software as a false positive. The paths of the docx are passed through the environment variables `W_MD2DOCX_SRC` and `W_MD2DOCX_DST`, which are set only while Word is being driven. A machine that blocks PowerShell scripts through Constrained Language Mode (AppLocker, WDAC) can not drive Word this way.
 - When an update times out, `powershell.exe` is ended with its child processes, but the `WINWORD` process started through COM is not one of them and may remain, so it has to be ended manually.
 - The TOC options `keepLines` and `keepWithObject` (default `true`) apply the same rules as `keepCaption` below to the captions, and `keepLines` also to the listed headings.
@@ -180,7 +218,7 @@ console.log(r.keepCaption)
 
 - A report with many pictures is no longer limited by the string length of Node (about 5.4e8 characters) or by the default heap. Measured with the default heap (4288 MB): 720 PNG pictures of 1600×900 that do not compress (0.5 MB each, 393 MB in total) became a docx of 392,757,546 bytes holding all 720 pictures byte for byte, in 417 seconds with `keepCaption: true`; the intermediate html was 169 KB, and the peak of Node was about 1.3 GB (resident set) and that of Word 534 MB. Word needs about 0.6 seconds per picture.
 - PNG and JPG are embedded as they are, SVG as vector (svg) with a bitmap preview (png).
-- A picture file that does not exist rejects in the md to html stage and lists the absolute paths of all missing pictures (`cvMdTo` and the service list them relative to the assets). A picture that Word can not resolve (for example an unreachable URL) rejects in the html to docx stage with one `unresolved linked picture: <source>` line per picture, and no docx is written. A file that is not a picture is not detected.
+- A picture file that does not exist rejects in the md to html stage and lists the absolute paths of all missing pictures (`cvMdTo` lists them relative to the assets when all of them are inside the job folder; the service lists them in `missing`). A picture that Word can not resolve (for example an unreachable URL) rejects in the html to docx stage with one `unresolved linked picture: <source>` line per picture, and no docx is written. A file that is not a picture is not detected.
 - `fpOutHtml` of `cvMdToDocx` is the intermediate file for Word: it refers to the pictures by absolute local paths, so it is not self-contained. For a self-contained html use `w-md2html`, or `cvMdTo` with `out: 'html'` or `'both'` (always base64, whatever `optMd2html.imgConvertToBase64` says; `w-md2html` rejects with a message when the pictures exceed about 96 MiB of PNG).
 - The hard limits left reject with a message that tells the cause, before the file is read:
   - `keepCaption` and `toc` read the whole docx into memory: at most 2 GiB - 1 bytes (`fs.readFileSync`).
@@ -290,6 +328,107 @@ Changes after `1.0.103`:
 Changes after `1.0.104`:
 
 24. **The service answers 400 to a request whose target is a URL without a path** (for example `x://host`), with `{ success: false, error: 'invalid request target: must contain a path' }`, whether or not a `token` is set. Requests with a path are answered as before.
+
+Changes after `1.0.105` (the service checks its requests with `w-serv-gate` and limits how many conversions wait, the client rejects invalid output paths, and the TOC replaces the docx with a complete file). A request whose body is followed by content that is not legal is answered with 400, and the service goes on. To find the places to look at before upgrading, run:
+
+```alias
+git grep -nE "rmApiServer|rmApiClient|x-api-token|unauthorized|isTokenEqual|failed to convert|addDocxToc|cvMdTo|toc:"
+```
+
+25. **The message of a wrong token is shorter.**
+    - Before: 401 with `unauthorized: a valid x-api-token header is required`.
+    - Now: 401 with `unauthorized`.
+    - What to do: check the status 401. Change the code that compares the text.
+26. **An unknown path under `/api/` is 404 without a token too.**
+    - Before: 401 without a valid token.
+    - Now: 404 for an unknown path or a method the path does not have. A request with a body is answered after the body has arrived; the connection is closed when that takes more than 10 seconds.
+    - What to do: do not use 401 to tell whether a path exists.
+27. **All failures of requests that reach the service have the same shape.**
+    - Before: invalid JSON, a broken compressed body, a body that stopped for 300 seconds, a body too large, a wrong content type, a malformed `Cookie` header, 404 and an unexpected 500 returned `{ statusCode, error, message }`.
+    - Now: `{ success: false, error }` with the same status, except that a malformed `Cookie` header without a valid token is 400 instead of 401, because it is checked before the token.
+    - What to do: read `success` and `error`. Use the HTTP status instead of `statusCode` and `message`.
+28. **The message for a request target without a path changed.**
+    - Before: 400 with `invalid request target: must contain a path`; `OPTIONS *` returned `{ statusCode, error, message }` with `message` `Invalid URL`.
+    - Now: both return 400 with `{ success: false, error: 'bad request' }`.
+    - What to do: change the code that compares the text.
+29. **The `Host` header is checked.**
+    - Before: a request whose URL names another host than its `Host` header, or with a repeated `Host` header, was accepted. A malformed `Host` header was 400.
+    - Now: 403 with `forbidden host`.
+    - What to do: make both the same and send one `Host` header. Behind a proxy, check the headers it forwards.
+30. **`token` must be visible ASCII without spaces.**
+    - Before: spaces inside and other characters were accepted.
+    - Now: `rmApiServer` rejects such a token, or one longer than 4096 characters.
+    - What to do: use a token of 1 to 4096 visible ASCII characters, on the service and the clients.
+31. **A service without a token prints a warning.**
+    - Before: nothing was printed.
+    - Now: one warning at the start.
+    - What to do: set `token` to limit who can use the service. When it comes from an environment variable, check that it has a value first: a variable that is not set is `undefined`, and the service starts without verification. For a service that is public on purpose, ignore the warning or receive it with `funLog`.
+32. **The service accepts a limited number of conversions.**
+    - Before: any number of conversions waited.
+    - Now: 20 besides the one in progress; more are answered with 503 `too many conversions are waiting`.
+    - What to do: try again later after a 503. Set `maxQueue` to fit the machine.
+33. **Waiting for Word has a time limit on the service.**
+    - Before: no limit.
+    - Now: 5 minutes for each wait, then 503 with `the conversion did not start in time`.
+    - What to do: raise `queueTimeoutMs` when large documents often wait. `timeoutMs` of the client must be greater than the wait plus the conversion, and with `toc` two waits count: with the defaults of both sides, a request with `toc` may time out on the client first.
+34. **Using Word has a time limit on the service.**
+    - Before: the conversion to docx had no limit.
+    - Now: 30 minutes for each use of Word, then 500.
+    - What to do: raise `wordTimeoutMs` when a single document takes longer.
+35. **The log of the service changed.**
+    - Before: the label was `failed to convert` or `failed to run the self test` with `{ stage, … }`. `funLog` received failed conversions only, with the original text as a string in its third argument, and `logDetail: true` printed that string.
+    - Now: the label is always `request failed` with `{ kind, reason, status, route, … }`. `funLog` also receives the 4xx and the warning of item 31, and its third argument is an `Error` (the text is in `message`) or `undefined`. `logDetail: true` prints that `Error` with its stack. The paths of file system errors are shown as `***`. A missing picture and the other 500 with their own message are logged too. An hourly cleanup that fails no longer ends the process; it is logged with the label `cleanup failed` and has no `status`.
+    - What to do: filter by `kind` instead of the text or `stage`, and by `status >= 500` for the failed requests. Read the third argument as `detail?.message`; using it as a string throws.
+36. **The self test is shared.**
+    - Before: the keys of a failed `GET /api/selftest` were in the order `success, error, ms, env`, and every request ran its own conversion.
+    - Now: the order is `ms, env, success, error`, and requests arriving at the same time share one conversion.
+    - What to do: nothing when the keys are read by name.
+37. **More names give a usable file name.**
+    - Before: names such as `CON` or with control characters made the conversion fail, a period at the end was kept, and `filename*` had quotes and parentheses that were not encoded.
+    - Now: they are changed to a usable name (`CON` gives `_CON`), a period at the end is removed, and `filename*` follows RFC 5987. A name over 120 characters is still shortened, now counted in whole characters (an emoji is one) and keeping the part after the last period.
+    - What to do: use the `fileName` of the answer or the header, do not compute the name yourself.
+38. **Routes added to the returned `server` must be declared.**
+    - Before: any route could be added with `server.route`, and `res.result` of `server.inject()` was an object.
+    - Now: such a route keeps the server from starting, or is 403 when it is added later. `res.result` is a JSON string.
+    - What to do: use `server.app.gate.route` with a `gate` for each route. In tests, use `JSON.parse(res.payload)`.
+39. **Browsers can call the service from another origin with a token, and an unfinished body is cut off earlier.**
+    - Before: the preflight request failed. A body that was too large, of the wrong type or sent to an unknown path, and did not arrive completely, ended with 400 after 300 seconds.
+    - Now: the preflight request passes. The service closes the connection without an answer after 60 seconds for a body too large or of the wrong type, and after 10 seconds for an unknown path. JSON sent in chunks that is too large still closes the connection at once.
+    - What to do: nothing. When a large upload is cut off, check the token first, then whether the size is over `maxMb`.
+40. **`src/utils.mjs` changed, and the cleanup of the work folder removes only what the package wrote.**
+    - Before: it exported `isTokenEqual`. `cleanWorkDir`, which the service runs at the start and every hour, removed every old file and folder whose name starts with `job_`, left the uploaded templates (`tmpl_…`), used the time of the target of a link, and did nothing when the work folder itself is a link. `retryBusy` did not retry `EACCES`.
+    - Now: `isTokenEqual` is removed. `cleanWorkDir` removes old folders named `job_<16 letters or digits>` and old files named `tmpl_<digits>.<8 letters or digits>.docx`, and those named as up to `1.0.90` (see Security and input checks above). The whole name and the kind must match, and everything else is kept. It uses the time of the link itself, removes only the link, and works when the work folder itself is a link. `EACCES` is retried.
+    - What to do: use `w-serv-gate` instead of `isTokenEqual`. When other programs write `job_…` entries with other names into the work folder, remove them yourself.
+41. **The message for a missing picture has no file name.**
+    - Before: the service returned `Failed to convert md to html: the referenced file (no.png) does not exist, …`.
+    - Now: a fixed message, with the missing names in the array `missing`.
+    - What to do: read `missing` instead of taking the names from the message. A caller of `rmApiClient` gets the names at the end of the message (`… (pics/a.png, b.png)`) when both the client and the service are of a version with this change. The message of `cvMdTo` called directly still has the names; when a missing picture lies outside the job folder (for example, the Markdown gives an absolute path), it rejects with the original message, which lists the full paths.
+42. **`Range` is ignored.**
+    - Before: a `GET` with a `Range` header got a part of the JSON (206), or 416 with `{ statusCode, error, message }`.
+    - Now: 200 with the complete answer.
+    - What to do: nothing. Do not send `Range`.
+43. **`rmApiClient.cvMdTo` shows the text of the service on one line.**
+    - Before: `Conversion failed: …` had the `error` of the answer as it was, with its line breaks and control characters, of any length.
+    - Now: line breaks, control characters and bidirectional controls become spaces, the URL of the service and the token are masked, and the text is cut to 2000 characters (`...` follows). An `error` with nothing to show gives `HTTP <status>`, as when there is none.
+    - What to do: nothing for the messages of `rmApiServer` listed above. Change the code that splits the message into lines.
+44. **`rmApiClient.cvMdTo` rejects an invalid `fpOutDocx` or `fpOutHtml`.**
+    - Before: a value that is not a string counted as not given. When neither was given, the docx was written next to `fpInMd` under the same name and replaced an existing file without notice. A string of only whitespace was used as the file name, and one with NUL failed after the conversion.
+    - Now: it rejects before anything is sent or written, with `invalid opt.fpOutDocx: must be a non-blank path string without NUL (or an empty string for the default)` (or the same text with `opt.fpOutHtml`). `undefined`, `null` and `''` still count as not given.
+    - What to do: give the path as a string, or leave the option out.
+45. **`addDocxToc` and `toc` replace the docx instead of writing into it.**
+    - Before: the docx was overwritten in place, so an interruption while writing could leave a damaged docx. The message of a failure held the paths of the files.
+    - Now: the new docx is written as a temporary file in the same folder and renamed over the old one, and the old docx does not change when the writing is interrupted or fails. The consequences are:
+        - A docx that another program has open, even only for reading, can not be replaced. It is tried again up to 9 times; meanwhile the process waits synchronously, at most 2.25 seconds in total, and does nothing else. Then it rejects with `can not write docx: operation failed (code …)`, without the paths.
+        - The process needs permission to create files in the folder of the docx. When the process is ended while writing, a file whose name starts with the name of the docx and ends with `.tmp` may remain.
+        - The permissions set on the old docx itself are not kept; the new docx takes those of its folder. A docx that only one account could open may then be open to everyone who can open the files of the folder.
+        - Other hard links of the docx keep the old content.
+        - When the folder of the docx is deleted while Word is working, it is created again and the docx is written into it. Before, the call rejected with `ENOENT`.
+        - When the docx is replaced by a link or a folder while Word is working, nothing is written through it: it rejects with `can not write docx: invalid fpTar: must be a file or not exist`. A path that is a link from the start still rejects with `fpDocx does not exist`.
+    - What to do: close the docx in other programs before the call, and remove a remaining `.tmp` file yourself. When the docx has permissions of its own, set them on the folder instead, or set them again after the call. Change the code that compares the message of a failed write.
+46. **The warning about an invalid `out` of `cvMdTo` has another text.** It is printed only with `debug: true`.
+    - Before: `[w-md2docx cvMdTo] invalid opt.out: must be 'html', 'docx' or 'both', using the default`.
+    - Now: `[w-md2docx cvMdTo] invalid opt.out: must be one of 'html', 'docx', 'both', using default 'docx'`. The accepted values and the default (`docx`) are the same.
+    - What to do: nothing, unless you compare the text.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-md2docx/global.html).

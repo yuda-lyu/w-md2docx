@@ -10,6 +10,11 @@ import { execFileSync } from 'child_process'
 //    FAKE_HTML2DOCX_SIZE: 正整數時以該位元組數產出稀疏檔(ftruncate, 不實寫), 供測大小上限
 //    FAKE_HTML2DOCX_DOCX: 其餘情形將所指之 docx 複製至輸出位置, 使 md -> docx 不需 Word, 可測目錄之接線、略過與失敗清理
 //  opt.fpDocx 對應 FAKE_HTML2DOCX_DOCX(可省略), opt.reject 對應 FAKE_HTML2DOCX_REJECT, opt.size 對應 FAKE_HTML2DOCX_SIZE
+//  opt.fakeToc 為 true 時, './addDocxToc.mjs' 亦換成假函數(更新目錄不使用 Word): 將所收設定之複本推入 globalThis.fakeTocOpts, 回傳 { skip: 'fake', ms: 0 };
+//    FAKE_TOC_REJECT 非空時改以該字串 reject. 未給 fakeToc 者不替換, 行為不變
+//  opt.fpWordDocx 有給時, addDocxToc 所用之 'wsemi/src/execProcess.mjs' 亦換成假函數(不起 powershell.exe, 即不啟動 Word): 將該檔之內容寫到環境變數 W_MD2DOCX_DST 所指位置, 當作 Word 更新後另存之 docx,
+//    次數記於 globalThis.fakeWordCalls. 供測核對通過後覆寫原檔之步驟
+//  opt.timeout 為子程序之時限毫秒(預設 170000), 逾時即結束該子程序並拋錯
 //why: ESM 之 import 無法於同一程序內替換, 且以子程序執行使 cwd 與環境變數不影響 mocha 程序
 //  script 以 '@@RESULT@@' + JSON 輸出結果; 回傳解析後之物件
 function runWithFakeHtml2docx(script, opt = {}) {
@@ -26,11 +31,36 @@ function runWithFakeHtml2docx(script, opt = {}) {
         `}`,
     ].join('\n')
     let fakeUrl = `data:text/javascript,${encodeURIComponent(fakeCode)}`
-    let hooksCode = `export async function resolve(s, c, n) { if (s === 'w-html2docx/src/WHtml2docx.mjs') { return { url: ${JSON.stringify(fakeUrl)}, shortCircuit: true } } return n(s, c) }`
+    let fakes = { 'w-html2docx/src/WHtml2docx.mjs': fakeUrl }
+    if (opt.fakeToc === true) {
+        let tocCode = [
+            `export default async function(fpDocx, opt) {`,
+            `    (globalThis.fakeTocOpts ||= []).push(structuredClone(opt))`,
+            `    if (process.env.FAKE_TOC_REJECT) { return Promise.reject(process.env.FAKE_TOC_REJECT) }`,
+            `    return { skip: 'fake', ms: 0 }`,
+            `}`,
+        ].join('\n')
+        fakes['./addDocxToc.mjs'] = `data:text/javascript,${encodeURIComponent(tocCode)}`
+    }
+    if (opt.fpWordDocx) {
+        let wordCode = [
+            `import fs from 'node:fs'`,
+            `export default async function() {`,
+            `    globalThis.fakeWordCalls = (globalThis.fakeWordCalls || 0) + 1`,
+            `    fs.writeFileSync(process.env.W_MD2DOCX_DST, fs.readFileSync(process.env.FAKE_WORD_DOCX))`,
+            `    return 'toc=1 tof=1 pages=4\\r\\nok\\r\\n'`,
+            `}`,
+        ].join('\n')
+        fakes['wsemi/src/execProcess.mjs'] = `data:text/javascript,${encodeURIComponent(wordCode)}`
+    }
+    let hooksCode = `let fakes = ${JSON.stringify(fakes)}; export async function resolve(s, c, n) { if (Object.hasOwn(fakes, s)) { return { url: fakes[s], shortCircuit: true } } return n(s, c) }`
     let registerCode = `import { register } from 'node:module'; register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(hooksCode)}`)})`
     let env = { ...process.env, ...(opt.env || {}) }
     if (opt.fpDocx) {
         env.FAKE_HTML2DOCX_DOCX = path.resolve(opt.fpDocx)
+    }
+    if (opt.fpWordDocx) {
+        env.FAKE_WORD_DOCX = path.resolve(opt.fpWordDocx)
     }
     if (opt.reject) {
         env.FAKE_HTML2DOCX_REJECT = opt.reject
@@ -44,7 +74,7 @@ function runWithFakeHtml2docx(script, opt = {}) {
         env,
         encoding: 'utf8',
         windowsHide: true,
-        timeout: 170000,
+        timeout: opt.timeout || 170000,
         maxBuffer: 64 * 1024 * 1024,
     })
     let i = out.lastIndexOf('@@RESULT@@')

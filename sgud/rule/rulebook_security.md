@@ -14,29 +14,33 @@
 ### R-SEC-2 opt 與請求之檢查:安全、寫入目標類給了而無效即拒,一般執行參數無效取預設;訊息只含參數名與說明(2026-12-11,md1069)
 
 - 規則(依主控跨套件規格〈輸入參數之檢測機制〉K3、V4、V19、V20):opt 一律經 wsemi `getOptReader` 讀自有屬性;opt 非一般物件時嚴格讀取 reject `invalid opt: must be a readable object`.各鍵:
-  - `rmApiServer`:`port` `rd.strictInt`(`{ use: 'listenPort' }`,wsemi 1.9.113 起;0~65535,0 為系統配發;數字字串轉為數值;邊界由 `api-rmApiServer`〈port邊界…〉逐值斷言)、`host` `rd.strict`(非全空白字串,trim)、`token` `rd.strict`(`''` 或非全空白字串,trim;`undefined`／`null`／`''` 為不啟用)、`dirWork` `rd.strict`(`chkPath` nonBlank,`''` 為預設)、`maxMb` `rd.num`(`{ use: 'positive', max: 8589934591 }`,上限使換算之位元組數為安全整數;無效取 256);全部於啟動與建夾之前讀.
-  - `rmApiClient`:`url` `rd.strict`(`isHttpUrl`,`''` 為未給)、`port` `rd.strictInt`(`{ use: 'port' }`)、環境變數 `WMD2DOCX_PORT`(經 `getEnvValue`;空字串為未設,非空而無效即拋 `invalid WMD2DOCX_PORT: …`;給 `url` 時不讀)、`host`／`token`(與其環境變數)全空白視為未給且 trim、`timeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`)、`retries` `rd.int`(`{ use: 'count' }`),重試以 `pmRetry`(等待 `[0, 3000, 8000, 15000][n] || 15000`,逾時不重試).
-  - `cvMdTo`:`mdBase64` `rd.strict`(`isb64`)、`dirWork` 同服務端;工作夾 `job_<genID(16)>`.
+  - `rmApiServer`:`port` `rd.strictInt`(`{ use: 'listenPort' }`,wsemi 1.9.113 起;0~65535,0 為系統配發;數字字串轉為數值;邊界由 `api-rmApiServer`〈port邊界…〉逐值斷言)、`host` `rd.strict`(非全空白字串,trim)、`token` `rd.strict`(`''` 或非全空白字串,trim;`undefined`／`null`／`''` 為不啟用)、`dirWork` `rd.strict`(`chkPath` nonBlank,`''` 為預設)、`maxMb` `rd.num`(`{ use: 'positive', max: 8589934591 }`,上限使換算之位元組數為安全整數;無效取 256)、`maxQueue` `rd.int`(`{ use: 'count' }`,無效取 20)、`queueTimeoutMs` 與 `wordTimeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`,無效取 300000 與 1800000;無效取預設而不是不設限,R-LIM-3~5);全部於啟動與建夾之前讀.`token` 之格式(1 至 4096 個可見 ASCII 字元、無空白)由關卡 `createServGate` 判定,訊息原樣交出,不在本套件重寫(R-SEC-4).
+  - `rmApiClient`:`url` `rd.strict`(`isHttpUrl`,`''` 為未給)、`port` `rd.strictInt`(`{ use: 'port' }`)、環境變數 `WMD2DOCX_PORT`(經 `getEnvValue`;空字串為未設,非空而無效即拋 `invalid WMD2DOCX_PORT: …`;給 `url` 時不讀)、`host`／`token`(與其環境變數)全空白視為未給且 trim、`timeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`)、`retries` `rd.int`(`{ use: 'count' }`),重試以 `pmRetry`(等待 `[0, 3000, 8000, 15000][n] || 15000`,逾時不重試).寫出位置 `fpOutDocx`、`fpOutHtml` 經 `readFpOut`(`rd.strict`,`''` 或 `chkPath` nonBlank;未給、`null`、`''` 為預設),於送出請求與寫任何檔之前讀完;給了而無效者不可視為未給,否則改寫到 md 旁同名之 docx,使用者既有之檔被取代而沒有提示(2026-12-25).
+  - `cvMdTo`:`mdBase64` `rd.strict`(`isb64`)、`dirWork` 同服務端、`out` `rd.enum`(`html`、`docx`、`both`,無效取 `docx`);固定清單之選項一律用 `rd.enum`,不自寫比對與說明文字;作業夾之名稱由 `utils.mjs` 之 `genJobName` 產生(R-LIM-6).
   - 請求之 base64(`mdBase64`、`templateBase64`／`template.base64`、`assets[i].base64`)以 `isb64` 判定,無效為 400;`templateBase64`／`template.base64`、`assets[i].base64` 可帶 `data:…;base64,` 前綴(先去前綴再判),`mdBase64` 不可(經 `cvMdTo` 嚴格判定,帶前綴即 400);`assets` 先全部檢查(路徑經 `isPathInside`)再寫檔.
-  - `src/utils.mjs`:`retryBusy` 之 `tries` `rd.int`(`{ min: 1 }`)／`delayMs` `rd.num`(`{ gt: 0, max: 2147483647 }`)(`pmRetry`,只重試 EBUSY、EPERM)、`cleanWorkDir` 之 `msAge` `rd.strictNum`(決定刪除時機);`docxToc.mjs` 之 `maxLevels` `rd.int`(`{ min: 1 }`)後仍以 9 截斷(安全整數範圍內大於 9 者皆為 9,維持既有行為);`addDocxToc.mjs` 之 `timeoutMs` 經 `readTimeoutMs`(`rd.int`,`{ use: 'timer', min: 1 }`).`tries`、`maxLevels` 不用 `use: 'count'`:其上限 4294967295 會使更大之正整數改採預設,與修前(`ispint`)不同.
+  - `src/utils.mjs`:`retryBusy` 之 `tries` `rd.int`(`{ min: 1 }`)／`delayMs` `rd.num`(`{ gt: 0, max: 2147483647 }`)(`pmRetry`,只重試 EBUSY、EPERM、EACCES)、`cleanWorkDir` 之 `msAge` `rd.strictNum`(決定刪除時機);`docxToc.mjs` 之 `maxLevels` `rd.int`(`{ min: 1 }`)後仍以 9 截斷(安全整數範圍內大於 9 者皆為 9,維持既有行為);`addDocxToc.mjs` 之 `timeoutMs` 經 `readTimeoutMs`(`rd.int`,`{ use: 'timer', min: 1 }`);`cvMdTo`、`cvMdToDocx`、`addDocxToc`、`runExclusive` 之 `queueTimeoutMs` 一律經 `readQueueTimeoutMs(rd)`(同規格,無效或未給為 `null` 即不限等候,R-LIM-4).`tries`、`maxLevels` 不用 `use: 'count'`:其上限 4294967295 會使更大之正整數改採預設,與修前(`ispint`)不同.
   - (md1080)`cvMdToDocx`:`fpOutHtml` `rd.strict`(`''` 或 `chkPath` nonBlank)、`imgFdLimit` `rd.strict`(R-SEC-5),`optMd2html`／`optHtml2docx`／`fpInTemp` 無效取預設,`keepCaption`／`toc` 以 `rd.read` 取值;全部於寫任何檔之前讀完.`docxToc.mjs` 之 `normTocOpt` 與 `docxKeep.mjs` 之 `labels` 以 `getOptReader` 讀自有屬性(無效取預設).`rmApiServer` 之 `keepWork`(無效取 false;請求端之 `keepWork`／`keepTmp` 一律忽略)、`logDetail`／`funLog`(R-SEC-6).
   - (md1080)`rmApiClient` 組出之服務網址帶帳密(`isHttpUrl` 通過而 `{ noAuth: true }` 不通過)即於讀 opt 時 reject `invalid <opt.url|opt.host|WMD2DOCX_HOST>: must not contain a username or password`,不連線、不重試.
 - 盤點:Grep `ispint|ispnum|isp0int|\bcint\(|\bcdbl\(` `src/`(應為 0);Grep `get\(opt,` `src/`(應為 0;`get(inp, …)` 為請求內容,非 opt).
-- 測試:`api-rmApiServer`〈opt之token、host、port、dirWork給了而無效即reject…〉〈token未給/null/空字串不啟用認證…〉〈mdBase64、templateBase64、assets[i].base64非base64時回400…〉〈請求之keepWork、keepTmp忽略…〉;`api-rmApiClient`〈服務位置、權杖、逾時與重試之opt(以fetch替身, 不連網)〉〈url、host、WMD2DOCX_HOST帶帳密即reject…〉;`unit-cvMdTo`、`unit-cvMdToDocx`〈opt非一般物件、fpOutHtml給了而無效即reject…〉〈opt之鍵只讀自有屬性…〉、`unit-utils`(retryBusy、cleanWorkDir、resolveAssetPaths、writeAssets)、`unit-docxToc`(maxLevels、只讀自有屬性)、`unit-docxKeep`(只讀自有屬性)、`unit-addDocxToc`.
+- 測試:`api-rmApiServer`〈opt之token、host、port、dirWork給了而無效即reject…〉〈token未給/null/空字串不啟用認證…〉〈mdBase64、templateBase64、assets[i].base64非base64時回400…〉〈請求之keepWork、keepTmp忽略…〉;`api-rmApiClient`〈服務位置、權杖、逾時與重試之opt(以fetch替身, 不連網)〉〈url、host、WMD2DOCX_HOST帶帳密即reject…〉〈fpOutDocx、fpOutHtml給了而非字串或不合路徑規則即reject…〉〈fpOutDocx、fpOutHtml未給、undefined、null、空字串…〉;`unit-cvMdTo`〈out: 非預期之值採預設docx…〉;`unit-cvMdTo`、`unit-cvMdToDocx`〈opt非一般物件、fpOutHtml給了而無效即reject…〉〈opt之鍵只讀自有屬性…〉、`unit-utils`(retryBusy、cleanWorkDir、resolveAssetPaths、writeAssets)、`unit-docxToc`(maxLevels、只讀自有屬性)、`unit-docxKeep`(只讀自有屬性)、`unit-addDocxToc`.
 
 ### R-SEC-3 錯誤不外洩、不回顯(2026-12-11,md1069)
 
-- 規則:①服務端轉檔失敗回 500 時,除 `isPassMsg` 所列(缺資產之相對名、回傳超過 base64 上限、圖片過大無法內嵌)外一律回固定訊息 `msgConvertFailed`,原訊息只依 R-SEC-6 記於服務端;`GET /api/selftest` 之失敗同回固定訊息(`env` 照回);400 以 `isInputError`(`^(md is empty|invalid )`)判定.②本機檔不存在之訊息不帶路徑(`fpInMd does not exist`、`fpInTemp does not exist`、`fpDocx does not exist`).③用戶端之服務網址於訊息與重試提示一律為 `maskDiagUrl` 之結果,fetch 錯誤文字經 `maskDiagText`(服務網址為帶標籤之秘密、權杖為秘密).④資產路徑與 base64 之訊息只帶索引(`assets[i]`),不帶值.
-- 盤點:Grep `reject\(|throw new Error\(` `src/`,逐處判訊息是否含路徑、網址、權杖或請求之值.
+- 規則:①服務端之失敗只有一個出口:轉檔失敗一律於路由之 `catch` 以 `toFail(err, data)` 換成 `gate.genFail(kind, status, msg, { data, cause })` 拋出,由關卡回覆 `{ ...data, success: false, error }`(形狀只由 `toReply` 決定);不是轉檔產生之 400(本體不是物件、`download` 與 `out` 之組合)直接拋 `gate.genFail`,共三處.判定順序在 `classifyFail`:受理已滿、等候逾時(503)、引用夾外資源、輸入錯誤(`isInputError`,`^(md is empty|invalid )`,400)、缺圖、結果過大、圖片過大,其餘一律固定訊息 `msgConvertFailed`(500).`msg` 與 `data` 會送給請求端,只放固定文字與可公開之資料;原錯誤只放 `cause`(一律為 `Error` 物件),依 R-SEC-6 記於服務端.缺圖之檔名不放訊息而放結構欄位 `missing`(2026-12-25 起;原以 `isPassMsg` 放行含檔名之訊息,已廢).`GET /api/selftest` 之失敗另有 `ms`、`env`.`toFail` 不得收到已是 `genFail` 結果之錯誤,故 `/api/convert` 之 `try` 只包轉檔.②本機檔不存在之訊息不帶路徑(`fpInMd does not exist`、`fpInTemp does not exist`、`fpDocx does not exist`).③用戶端之服務網址於訊息與重試提示一律為 `maskDiagUrl` 之結果,fetch 錯誤文字經 `maskDiagText`(服務網址為帶標籤之秘密、權杖為秘密).④資產路徑與 base64 之訊息只帶索引(`assets[i]`),不帶值.⑤`rmApiClient` 收到之回覆帶 `missing`(非空陣列)者,由 `textMissing` 把檔名附於 reject 訊息之後,使用者才知道缺哪些;至多 10 個,超過者附總數.服務可能是別人的,而訊息常直接印到終端機,故回覆之 `error` 與 `missing` 各檔名一律經 `cleanServText` 才組入訊息:先以 `errText` 遮罩服務網址與權杖(內建之憑證樣式亦作用,如 `token: <值>` 之值),再把控制字元(`\p{Cc}`)與雙向控制字元(`\p{Bidi_Control}`)換為空白,最後以 `strOneline` 壓成單行並限長(`error` 2000 字元、檔名 200 字元).先遮罩再截斷,跨越截斷處之權杖才不會留下前段.沒有可顯示之字元者(`isShowable`):`error` 視為未給而顯示 HTTP 狀態碼,檔名不列也不計入總數.⑥`Hapi.server` 給 `routes.response.ranges: false`:hapi 於關卡之後才處理 `Range`,會把 JSON 截斷(206),或以自己之形狀回 416 而沒有紀錄.
+- 適用範圍為進到服務之請求.HTTP 語法不合、HTTP/1.1 而沒有 `Host`、標頭過長、`Expect` 之值不認得者,由 Node 直接回 400 或 417,沒有 JSON 本文也沒有紀錄;文件敘述「每個失敗」時須排除此類.
+- 盤點:Grep `reject\(|throw new Error\(` `src/`,逐處判訊息是否含路徑、網址、權杖或請求之值;Grep `gate\.genFail\(` `src/rmApiServer.mjs` 為 4 處(`toFail` 內 1 處、直接拋出之 400 共 3 處);Grep `success: false` `src/rmApiServer.mjs` 只有 `toReply` 1 處;Grep `\.code\(` 為 0;Grep `get\(rt, '(error|missing)'` `src/rmApiClient.mjs` 為 2 處,皆經 `cleanServText`(`missing` 由 `textMissing` 為之).
 - 回傳值同此:`rmApiServer` 之 `settings.token` 有設定時為 `'***'`(呼叫端常把 settings 寫入日誌),不回傳權杖本身.
-- 刻意例外:`rmApiClient` 缺資產訊息列 md 內之相對名、`transErrAsset` 之相對名(呼叫端自己之輸入,供其修正);`GET /api/health`、`/api/selftest` 之 `env` 含服務端環境路徑,照回(診斷用,須權杖).
-- 測試:`api-rmApiServer`〈轉檔器失敗: 回500與固定訊息…〉〈輸入錯誤回400…訊息不回顯輸入值〉;`api-rmApiClient`〈url含帳密: reject訊息與重試提示皆遮罩網址…〉;`unit-cvMdToDocx`〈輸入檢查(不需Word)〉;`unit-addDocxToc`〈輸入檢查〉;`unit-utils`(resolveAssetPaths、writeAssets).
+- 刻意例外:`rmApiClient` 缺資產訊息列 md 內之相對名、`transErrAsset` 之相對名(呼叫端自己之輸入,供其修正;服務端以 `missing` 回傳檔名,相對名由 `dirJob` 決定,作業夾以上之資料夾名不帶出);`GET /api/health`、`/api/selftest` 之 `env` 含服務端環境路徑,照回(診斷用,須權杖).起 `tasklist` 失敗(含 `execFile` 直接拋錯)者 `winwordProcesses` 為 -1,其餘狀態照回.
+- 測試:`api-rmApiServerGate`〈失敗之紀錄〉〈本體之檢查〉〈範圍請求〉;`api-rmApiServerLimit`〈起子行程即拋錯者…〉;`api-rmApiClient`〈服務回覆之missing附於訊息之後…〉〈服務回覆之error與missing: 遮罩服務網址與權杖…〉〈cvMdTo 用戶端之掃描看不到之缺圖…〉;`api-rmApiServer`〈轉檔器失敗: 回500與固定訊息…〉〈輸入錯誤回400…訊息不回顯輸入值〉;`unit-utils`〈transErrAsset〉之〈給dirJob〉;`api-rmApiClient`〈url含帳密: reject訊息與重試提示皆遮罩網址…〉;`unit-cvMdToDocx`〈輸入檢查(不需Word)〉;`unit-addDocxToc`〈輸入檢查〉;`unit-utils`(resolveAssetPaths、writeAssets).
 
-### R-SEC-4 權杖以等長摘要定時比對(2026-12-11,md1069)
+### R-SEC-4 請求一律經關卡,每條路由宣告誰能使用(2026-12-25,gm1531 改寫)
 
-- 規則:`isTokenEqual(a, b)`(`src/utils.mjs`):任一非字串回 false;兩邊各取 SHA-256 摘要以 `crypto.timingSafeEqual` 比對,不以 `===`／`!==` 比對權杖.
-- 盤點:Grep `token` `src/rmApiServer.mjs`,比對處只有 `isTokenEqual`.
-- 測試:`unit-utils`〈isTokenEqual〉;`api-rmApiServer`〈權杖比對: 等長錯值、前綴、大小寫不同皆401…〉.
+- 規則:`rmApiServer` 以 w-serv-gate 之 `createServGate` 建立關卡,順序固定為:讀完全部選項 → `createServGate` → `cleanWorkDir` → `Hapi.server` → `gate.attach(server)` → 設定 `server.app.gate` → `gate.route([...])` → `server.start()`.每條路由帶 `gate` 宣告(`GET /` 為 `'public'`,`/api/health`、`/api/selftest`、`/api/convert` 為 `'login'`),不以路徑開頭判斷;權杖之格式、比對、來源標頭與預檢、Host 與 Cookie 標頭之檢查皆由關卡負責,本套件不另寫.`token` 為空字串(未給)者以 `usePublic: true` 建立,啟動時由關卡提示一則.
+- 使用端要在同一伺服器加路由者用 `server.app.gate.route`(`server.app.gate` 只有 `route` 與 `table` 兩鍵);逕以 `server.route` 加入者,啟動前加入使伺服器不能啟動,啟動後加入者 403.
+- 盤點:Grep `server\.route\(|server\.ext\(|cors:` `src/rmApiServer.mjs`(應為 0);Grep `x-api-token` `src/rmApiServer.mjs`(JSDoc 之外只有 `tokenHeader` 1 處);Grep `isTokenEqual` `src/`(應為 0).
+- 判準:`server.app.gate.table()` 與測試內寫死之權限宣告表全等;新增路由須帶 `gate` 並同改該表.
+- 測試:`api-rmApiServerGate`〈路由之宣告〉〈啟動時之提示與檢查〉〈標頭之檢查〉;`api-rmApiServer`〈權杖比對: 等長錯值、前綴、大小寫不同皆401…〉.
+- 已廢(2026-12-11 md1069 之原文「權杖以等長摘要定時比對」):`isTokenEqual(a, b)` 以兩邊之 SHA-256 摘要經 `crypto.timingSafeEqual` 比對,該函數已移除,固定時間比對改由關卡負責.
 
 ### R-SEC-5 服務端之 md 只能引用本次作業夾內之圖檔、`data:` 與錨點(2026-12-12,md1080)
 
@@ -48,17 +52,29 @@
 - 字串形式之 `imgFdLimit`(`cvMdTo`):限定於該資料夾,但 md 與 assets 一律寫於本次作業夾,指向他處時 assets 所給之圖亦被拒,服務端與不受信任之 md 一律用 `true`(見 JSDoc).
 - 已知範圍外:w-md2html 之 `console.log` 警告不受 R-SEC-6 管轄,見 rulebook_limit.md.
 
-### R-SEC-6 服務端診斷輸出預設只含固定詞彙(2026-12-12,md1080)
+### R-SEC-6 服務端診斷輸出預設只含固定詞彙(2026-12-12,md1080;2026-12-25 gm1531 改由關卡輸出)
 
-- 規則(依主控跨套件規格〈診斷輸出與遮罩〉D2):`rmApiServer` 之日誌一律經 `getDiag(opt, { secrets: [token], safeKeys: ['stage'] })`,摘要為 `{ stage, ...diag.brief(err) }`(`stage` 由 `src/utils.mjs` 之 `stageOfFail` 依訊息之固定前綴取固定詞彙:md2html、html2docx、keepCaption、toc、其餘 other),原訊息只在 `opt.logDetail === true` 或給 `opt.funLog(label, safe, detail)` 時附(權杖遮罩);`src/rmApiServer.mjs` 不直接呼叫 `console.*`(JSDoc 範例除外).
-- 盤點:Grep `console\.|logFail\(` `src/rmApiServer.mjs`.
-- 站點全集(2026-12-12):`logFail` 兩處(`/api/selftest` 失敗、`/api/convert` 失敗).
-- 測試:`api-rmApiServer`〈POST /api/convert與GET /api/selftest 轉檔器失敗: 回500與固定訊息; 日誌預設只記摘要, logDetail與funLog才有原文…〉(含設 token 且 logDetail 時原文中之權杖遮罩;日誌經 `console.error`、標籤依來源、funLog 收 `{ stage: 'html2docx', errType: 'string' }`);`unit-utils`〈stageOfFail〉(各前綴對應之階段名與前綴不全相符者為 other).
+- 規則(依主控跨套件規格〈診斷輸出與遮罩〉D2):`rmApiServer` 之失敗紀錄一律由關卡輸出,標籤為 `[w-md2docx rmApiServer] request failed`,摘要為 `{ kind, reason, status, route, errType?, errCode? }`;5xx 一律恰記一則;4xx 只交給 `opt.funLog`,唯啟動後未經關卡而加入之路由被呼叫者(403,`kind` 為 `undeclared`)同 5xx 記一則.`src/rmApiServer.mjs` 不直接呼叫 `console.*`(JSDoc 範例除外),也不自建遮罩.
+- 不屬於任何請求之失敗只有每小時之清理(R-LIM-6):關卡只記請求,故另以 wsemi `getDiag`(關卡所用之同一函數)輸出,`funLog`、`logDetail` 與關卡共用同一個 `optDiag`,權杖同為秘密;標籤為 `[w-md2docx rmApiServer] cleanup failed`,摘要為 `{ kind: 'cleanFailed', errType?, errCode? }`,沒有 `reason`、`status`、`route`.
+- `kind` 由 `classifyFail` 決定:`busy`、`queueTimeout`、`refRefused`、`badInput`、`assetMissing`、`resultTooLarge`、`imagesTooLarge`,其餘依 `src/utils.mjs` 之 `stageOfFail` 對應如下;不是轉檔產生者為關卡自己之名稱(如 `unauthorized`、`badRequest`、`handlerError`).
 
-### R-SEC-7 請求目標不含路徑者回 400(2026-12-24)
+| `stageOfFail` | `kind` |
+|---|---|
+| `md2html` | `md2htmlFailed` |
+| `html2docx` | `html2docxFailed` |
+| `keepCaption` | `keepCaptionFailed` |
+| `toc` | `tocFailed` |
+| `other` | `convertFailed` |
 
-- 規則:`rmApiServer` 以第一個 `onRequest` 擴充判定 `request.path` 是否為非空字串(wsemi `isestr`),不是即回 400 `{ success: false, error: 'invalid request target: must contain a path' }` 並 `takeover()`(常數 `msgNoReqPath`,不回顯請求目標);恆啟用且先於權杖驗證,不因方法或 `token` 有無而異.其餘一律放行:含路徑者之受理、401、404,以及請求目標不是合法網址者之回應皆不變.
-- 盤點:Grep `Hapi\.server\(|server\.ext\(` `src/`,逐一確認每個 `Hapi.server` 之第一個 `onRequest` 為本檢查.
-- 站點全集(2026-12-24):`src/rmApiServer.mjs` 建立伺服器一處(已套);本套件不收使用端交來之伺服器.
-- 判準:有無設定 `token` 時,不含路徑者各方法皆得上列回應;新增之 `onRequest` 擴充置於本檢查之後.
+- 原錯誤只在 `opt.logDetail === true`(以標籤加 `Error` 連同堆疊取代摘要)或給 `opt.funLog(label, safe, detail)` 時附.`cause` 一律為 `Error`(轉檔各階段以字串 reject 者包成 `Error`,原字串在 `message`),故 `detail` 為遮罩後之 `Error`,沒有原錯誤者為 `undefined`.
+- 盤點:Grep `console\.|logFail` `src/rmApiServer.mjs`(JSDoc 之外應為 0);Grep `getDiag|diag\(` 同檔,為匯入 1 行、建立 1 行、清理之紀錄 1 行.
+- 站點全集(2026-12-25):`createServGate` 之 `tag` 與 `optDiag` 一處;`toFail` 之 `cause` 一處;每小時清理之回調一處.
+- 測試:`api-rmApiServerGate`〈失敗之紀錄〉(摘要、`logDetail`、`funLog`、權杖遮罩、4xx、未預期之拋錯、`errCode`);`api-rmApiServer`〈POST /api/convert與GET /api/selftest 轉檔器失敗…〉;`api-rmApiServerLimit`(`busy`、`queueTimeout`、`tocFailed`、`cleanFailed`);`unit-utils`〈stageOfFail〉(各前綴對應之階段名與前綴不全相符者為 other).
+
+### R-SEC-7 請求目標不含路徑者回 400(2026-12-24;2026-12-25 gm1531 改由關卡判定)
+
+- 規則:請求目標不含路徑者由關卡回 400 `{ success: false, error: 'bad request' }`(不回顯請求目標),先於權杖驗證,不因方法或 `token` 有無而異;`OPTIONS *` 同此.本套件不自寫此檢查(原以第一個 `onRequest` 擴充判定,常數 `msgNoReqPath`,已移除).
+- 盤點:Grep `Hapi\.server\(` `src/`,逐一確認其後即為 `gate.attach(server)`;Grep `msgNoReqPath` `src/`(應為 0).
+- 站點全集(2026-12-25):`src/rmApiServer.mjs` 建立伺服器一處(已套);本套件不收使用端交來之伺服器.
+- 判準:有無設定 `token` 時,不含路徑者各方法皆得上列回應,其後之一般請求照常受理.
 - 測試:`api-rmApiServer`〈請求目標之檢查〉3 案(未設定 token、設定 token 而請求未帶:GET、HEAD、POST、PUT、OPTIONS × 有無查詢字串,各得 400 且其後之一般請求與轉檔照常受理;含路徑者不受影響);以原始 socket 逐字送出請求目標(`test/tools/serverChild.mjs` 之 `sendRaw`),不用會將網址正規化之 `fetch`.

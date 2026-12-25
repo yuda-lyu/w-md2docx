@@ -62,7 +62,7 @@ function startServerChild(opt) {
 function sendRaw(port, method, target, headers = {}, body = '') {
     return new Promise((resolve) => {
         let hs = { host: 'h.test', connection: 'close', ...headers }
-        if (body !== '') {
+        if (body !== '' && hs['content-length'] === undefined) {
             hs['content-length'] = String(Buffer.byteLength(body))
         }
         let text = [`${method} ${target} HTTP/1.1`, ...Object.keys(hs).map((k) => `${k}: ${hs[k]}`), '', body].join('\r\n')

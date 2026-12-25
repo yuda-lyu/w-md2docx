@@ -23,13 +23,24 @@
 - 測試:`test/unit-utils.test.mjs`〈transErrAsset〉、`test/unit-cvMdTo.test.mjs`(單/複數、docx/both/html 皆不呼叫轉檔器)、`test/unit-cvMdToDocxImg.test.mjs`(原樣絕對路徑)、`test/api-rmApiServer.test.mjs`(500 + 訊息).
 - `rmApiClient.cvMdTo` 之 `allowMissingAssets` 已於本輪移除(轉檔端對缺圖一律 reject,放行無意義).
 
+### R-OUT-1 寫到使用者所給位置之成品以同夾暫存檔加改名取代,不就地覆寫(2026-12-25)
+
+- 規則:內容在記憶體者用 wsemi `fsWriteBufferAtomic`,內容為檔案者用 wsemi `fsCopyFileSafe`;寫到一半失敗或中斷時,原有之檔不變.兩函數不拋錯而回傳 `{ error }`,呼叫端一律檢查並轉為 reject,訊息不含路徑.不自寫暫存檔與改名,不以 `fs.promises.copyFile` 或 `fs.writeFile` 直接寫到使用者之檔.
+- 站點全集(2026-12-25):`src/cvMdToDocx.mjs` 之 `keepCaption` 寫回(`fsWriteBufferAtomic`)、`src/rmApiClient.mjs` 之 `writeOne`(`fsWriteBufferAtomic`)、`src/addDocxToc.mjs` 覆寫原檔(`fsCopyFileSafe`,原為 `retryBusy` 加 `fs.promises.copyFile`),皆已套.
+- 刻意不套:w-md2html、w-html2docx 直接產出之 html 與 docx(寫檔在下層套件);本套件自己之暫存檔(`addDocxToc` 交給 Word 之輸入檔、作業夾內之 md 與資產、服務端之暫存模板),名稱含亂數或在新建之作業夾內,不會取代既有之檔.
+- `addDocxToc` 給 `retries: 9`:等候為 50×n 毫秒,合計 2250,與改前(每次 400 毫秒、共 5 次)相近.預設之 3 次只等 300 毫秒,防毒或索引器之短暫占用即會使 Word 已算好之目錄作廢.等候為同步,其間同一行程不處理其他事.
+- 改用取代後之差異(寫於 JSDoc 與 README〈Breaking changes〉45):原檔被他程式開著者(含只讀)不能取代;須能在該資料夾建立檔案;行程中止者會留下 `.tmp` 檔;原檔自身之權限不保留,改採所在資料夾之權限(`fsWriteBufferAtomic` 亦同);硬連結之其他名稱維持舊內容;處理期間所在資料夾被刪除者會重建並寫入(改前為 reject `ENOENT`);`fpDocx` 本身為連結者於入口即 reject `fpDocx does not exist`(`fsIsFile` 不跟進連結),處理期間才被換成連結或資料夾者 reject 而不經其寫入.
+- 盤點:Grep `copyFile|CopyFile|writeFile|WriteBuffer` `src/`,逐處判寫入位置是否為使用者所給.
+- 寫出位置之 opt 給了而無效者一律拒絕,見 R-SEC-2.
+- 測試:`unit-addDocxToc`〈addDocxToc 覆寫原檔(以替身代替Word)〉5 案(成功、寫到一半而行程中止、寫到一半而失敗、暫時無法取代、處理期間被換成連結)與〈fpDocx本身為連結時視為不存在…〉;真 Word 為 `unit-cvMdToDocx`〈Word更新: 有Word時…〉;`api-rmApiClient`〈服務回應缺產物或寫檔失敗時指出項目…〉.
+
 ### R-LIM-1 整份讀入記憶體之 docx 於讀檔前先檢查 `assertReadable`
 
 - 規則:`fs.readFileSync` 單檔上限 2 GiB-1 位元組(`ERR_FS_FILE_TOO_LARGE`,訊息不指出是哪個檔);須整份讀入之 docx 於讀檔前呼叫 `assertReadable(fp, what)`,超過時以指出原因之訊息 reject,行程不中止.
 - 盤點:Grep `readFileSync(` `src/`.
 - 站點全集與判準:
   - `src/cvMdToDocx.mjs:192`(keepCaption,已套)
-  - `src/addDocxToc.mjs:214`(toc 輸入 docx,已套)、`:234`(Word 更新後之輸出 docx,已套;**未測**——需 Word 產出 > 2 GiB 之 docx)
+  - `src/addDocxToc.mjs:221`(toc 輸入 docx,已套)、`:241`(Word 更新後之輸出 docx,已套;**未測**——需 Word 產出 > 2 GiB 之 docx)
   - `src/cvMdTo.mjs:225/235`(回傳用 docx/html):由 R-LIM-2 管(合計上限遠小於 2 GiB),不另套
   - `src/rmApiClient.mjs:225`(資產)、`:367`(模板)、`:318`(md 文字):用戶端請求端,資產合計受服務端 `maxMb`(預設 256 MB)限制;單檔 > 2 GiB 或請求 JSON > 字串上限仍為通用錯誤(**已知不修**,範圍外)
   - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`:記憶體內處理,不讀檔(不適用)

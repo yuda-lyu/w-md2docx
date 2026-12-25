@@ -1,13 +1,15 @@
 import fs from 'fs'
 import path from 'path'
+import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsCopyFileSafe from 'wsemi/src/fsCopyFileSafe.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
 import { prepDocxToc, checkDocxToc } from './docxToc.mjs'
-import { toErrText, retryBusy, runExclusive, assertReadable } from './utils.mjs'
+import { toErrText, readQueueTimeoutMs, runExclusive, assertReadable } from './utils.mjs'
 
 
 //ENV_SRC, ENV_DST: 腳本讀取輸入、輸出 docx 絕對路徑之環境變數名稱(路徑不拼進腳本字串, 免引號與注入問題)
@@ -159,9 +161,11 @@ function readTimeoutMs(opt) {
  *
  * Word更新以Windows內建之PowerShell 5.1(powershell.exe)經COM驅動，腳本以-EncodedCommand帶於命令列、不寫成檔案(獨立之腳本檔會被防毒軟體誤判隔離，且VBScript已公告淘汰，故不使用)；故需Windows、Microsoft Word與powershell.exe。逾時被終止時，經COM啟動之WINWORD行程可能殘留，須人工確認後結束。
  *
+ * 覆寫原檔時先於同一資料夾寫好完整之暫存檔，再改名取代原檔(wsemi之fsCopyFileSafe)，寫到一半中斷時原檔不變(行程中止者會留下以原檔名開頭、.tmp結尾之暫存檔)。原檔被其他程式開著(含只讀)或為唯讀而無法取代時至多重試9次，重試期間為同步等待(合計至多2250毫秒，其間同一行程不處理其他事)，仍失敗者reject 'can not write docx: operation failed (code …)'，原檔不變。取代後之檔採所在資料夾之權限，原檔自身所設之權限不保留，需要者請設在資料夾，或於完成後重設。原檔另有硬連結名稱者只更新fpDocx此名稱，其餘名稱維持舊內容。處理期間所在資料夾被刪除者，會重建該資料夾並寫入。
+ *
  * 文件無標題段落時不處理並於回傳之skip說明原因；前提不符或核對不符時reject，原檔不變。docx須整份讀入記憶體，單檔上限為2 GiB-1位元組(fs.readFileSync)，超過時於讀檔前以指出原因之訊息reject，原檔不變。
  *
- * @param {String} fpDocx 輸入docx檔位置字串，處理成功時就地覆寫，不存在時reject 'fpDocx does not exist'(訊息不帶路徑)
+ * @param {String} fpDocx 輸入docx檔位置字串，處理成功時覆寫此檔，須為一般檔案，不存在或本身為連結(如符號連結)時reject 'fpDocx does not exist'(訊息不帶路徑)；處理期間才被換成連結或資料夾者，不經連結寫入，reject 'can not write docx: invalid fpTar: must be a file or not exist'
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Object} [opt.labels={fig:'圖',tab:'表'}] 輸入圖名、表名之標籤(段首「圖N」「表N」，編號後須接空白)，須為不含空白與引號之非空字串且兩者不同，英文報告可給{fig:'Figure',tab:'Table'}
  * @param {Object} [opt.titles={toc:'目錄',fig:'圖目錄',tab:'表目錄'}] 輸入三目錄之標題
@@ -174,6 +178,7 @@ function readTimeoutMs(opt) {
  * @param {Boolean} [opt.keepWithObject=true] 輸入是否使圖名、表名與其圖、表同頁(與keepCaption同一規則，見docxKeep.mjs之planKeepNext)：與下段之表格或圖片、或上段之圖片同頁，上下皆有圖表時依同類圖名表名之多數位置，平手時圖名取上段、表名取下段(圖在頁底而圖名被擠到次頁時，圖目錄之頁碼會指向次頁)
  * @param {Boolean} [opt.replaceTocStyles=true] 輸入是否以本套件之目錄項目樣式(第1層粗體、下層縮排並懸掛縮排、點線引導頁碼，字型沿用正文第1個標題)取代模板既有之toc N與table of figures樣式，false時沿用模板既有者、僅補建缺少者
  * @param {Integer} [opt.timeoutMs=1800000] 輸入Word更新之逾時毫秒數，1至2147483647之整數(數字字串亦可)，非預期之輸入(0、負數、小數、'0x10'、超過上限等)採預設，預設1800000(30分鐘)
+ * @param {Integer} [opt.queueTimeoutMs=null] 輸入等候Word之時限毫秒數，1至2147483647之整數(數字字串亦可)，逾時未輪到者reject 'the conversion did not start in time'，不使用Word且原檔不變；未給或非預期之輸入為不限等候，預設null
  * @returns {Promise} 回傳Promise，resolve回傳{skip,cover,levels,front,lists,toc,fig,tab,pagesFirst,pages,warns,ms}(toc、fig、tab為各目錄之項目數，lists為實際插入之目錄，pagesFirst為目錄第1項之頁碼)，無標題時僅回傳{skip,ms}；reject回傳錯誤訊息字串
  * @example
  *
@@ -207,6 +212,9 @@ async function addDocxToc(fpDocx, opt = {}) {
     //timeoutMs (執行參數: 1至2147483647之整數, 數字字串亦可; 非預期之輸入採預設)
     let timeoutMs = readTimeoutMs(opt)
 
+    //queueTimeoutMs (等候 Word 之時限, null 為不限)
+    let queueTimeoutMs = readQueueTimeoutMs(getOptReader('w-md2docx addDocxToc', opt))
+
     //準備內容(前提不符即拋錯, 原檔不變)
     let prep = null
     try {
@@ -226,7 +234,7 @@ async function addDocxToc(fpDocx, opt = {}) {
     let fpTmpOut = genTmpFilePath('docx', { prefix: 'wmd2docx_toc_out_' })
     try {
         fs.writeFileSync(fpTmpIn, prep.u8)
-        let rWord = await runExclusive(() => runWord(fpTmpIn, fpTmpOut, timeoutMs))
+        let rWord = await runExclusive(() => runWord(fpTmpIn, fpTmpOut, timeoutMs), { queueTimeoutMs })
         if (!fsIsFile(fpTmpOut) || fs.statSync(fpTmpOut).size === 0) {
             return Promise.reject('Word reported success but the updated docx was not generated')
         }
@@ -235,7 +243,14 @@ async function addDocxToc(fpDocx, opt = {}) {
         if (!chk.ok) {
             return Promise.reject(`TOC check failed (${chk.errs.length}): ${chk.errs.slice(0, 5).join('; ')}`)
         }
-        await retryBusy(() => fs.promises.copyFile(fpTmpOut, fpDocx))
+
+        //覆寫原檔: 以 wsemi fsCopyFileSafe 先複製為同夾暫存檔再改名取代, 寫到一半中斷時原檔不變; 占用類錯誤於其內同步等待後重試
+        //  retries 9: 等候合計 50×(1+…+9)=2250 毫秒; 其預設 3 次只等 300 毫秒, 防毒或索引器之短暫占用即會使已算好之目錄作廢
+        let rw = fsCopyFileSafe(fpTmpOut, fpDocx, { retries: 9 })
+        if (get(rw, 'error') !== undefined) {
+            throw new Error(`can not write docx: ${toErrText(rw.error)}`)
+        }
+
         return {
             skip: '',
             cover: info.cover,

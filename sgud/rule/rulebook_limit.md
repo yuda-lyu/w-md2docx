@@ -1,11 +1,62 @@
-# 規則帳本:破壞性變更與已知限制
+# 規則帳本:服務端之上限、破壞性變更與已知限制
+
+## 一、規則(以規則為單位,非以缺陷站點為單位)
+
+### R-LIM-3 服務端受理之件數有上限(2026-12-25,gm1531)
+
+- 規則:`rmApiServer` 之每一次轉檔(含轉 html 與自我測試)一律經 `runJob` 執行;未完成之件數達 `1 + opt.maxQueue`(預設 20)即以固定字串 `msgBusy` reject,回 503.位置在本體與 `download` 之檢查之後、`pickTemplate` 寫檔之前,滿額時不建立作業夾也不寫模板檔.每個服務各自計數;`getState().pending` 為其件數.
+- why:避免單一服務被大量或過大之請求占滿;受理中之每一件都保留其請求內容,至多 `1 + maxQueue` 份,故調高 `maxMb` 時應一併調低 `maxQueue`.
+- 名額只計已受理者:正在上傳之請求不計入,其內容亦占用記憶體,故件數上限不是記憶體上限.檢查刻意置於收完並解析本體之後(先收本體才能分辨錯誤種類),滿額之 503 因此也在收完本體後才回;同時上傳者多時,由部署者調低 `maxMb` 或於前方之代理限制連線數(README〈Security and input checks〉已寫明).
+- 同時到達之 `GET /api/selftest` 共用一次轉檔而只占一個名額(`runSelftest`),不快取結果;`getWinwordCount` 亦共用進行中之查詢.
+- 盤點:Grep `convertCore\(` `src/rmApiServer.mjs`,呼叫處皆在 `runJob` 內(2 處).
+- 測試:`api-rmApiServerLimit`〈受理件數〉〈自我測試與健康檢查〉;`api-rmApiClient`〈cvMdTo 服務滿額…〉.
+
+### R-LIM-4 等候 Word 有時限(2026-12-25,gm1531)
+
+- 規則:時限只在 Word 佇列本身(`src/utils.mjs` 之 `runExclusive`,以 wsemi `pmKeyMutex` 之 `waitMs`)實作,不在服務層另加一道鎖,使轉 html 者與輸入錯誤者不必排隊.逾時未開始者以固定字串 `msgQueueTimeout` reject 且永不執行;已開始者不受限;以 `started` 旗標判斷,不比對 `pmKeyMutex` 之訊息.服務端以 `opt.queueTimeoutMs`(預設 300000)傳入;函式庫入口 `cvMdTo`、`cvMdToDocx`、`addDocxToc` 未給者不限等候.
+- `cvMdToDocx` 外層有給 `queueTimeoutMs` 才取代 `toc` 內之同名鍵;請求之 `toc.timeoutMs`、`toc.queueTimeoutMs` 由 `normTocReq` 移除.
+- 服務端以全文相等辨認逾時(`isQueueTimeout`:轉 docx 與更新目錄兩種階段前綴),回 503.
+- 盤點:Grep `runExclusive\(` `src/`,每一處皆傳 `queueTimeoutMs`(`cvMdToDocx.mjs`、`addDocxToc.mjs` 各 1 處).
+- 測試:`unit-utils`〈runExclusive之queueTimeoutMs〉;`api-rmApiServerLimit`〈等候Word之時限〉〈直接呼叫之等候時限〉.
+
+### R-LIM-5 服務端每次使用 Word 有時限(2026-12-25,gm1531)
+
+- 規則:`rmApiServer` 以 `opt.wordTimeoutMs`(預設 1800000,同 `addDocxToc` 之 `timeoutMs` 預設)作為轉 docx 之 `optHtml2docx.timeout` 與目錄之 `toc.timeoutMs`,置於請求之內容之後,請求不能覆寫.函式庫入口之預設不變(`cvMdTo`、`cvMdToDocx` 不限時).
+- 三者之大小關係:一件在服務內至多約 2 ×(`queueTimeoutMs` + `wordTimeoutMs`),預設約 70 分鐘;兩者相加應小於 3 小時,否則仍在處理之作業夾可能被 6 小時之定期清理刪除.帶 `toc` 者可能等候兩次,用戶端之 `timeoutMs` 須大於兩次等候加轉檔時間:兩邊皆用預設值時(等候合計至多 600 秒,用戶端 600 秒)用戶端可能先逾時.
+- 不另設路由之 `options.timeout.server`:每個階段都已有時限,總時限會在 Word 仍執行時先回覆,使名額與回覆脫節.
+- 盤點:Grep `wordTimeoutMs` `src/rmApiServer.mjs`,程式碼內為讀取、`toc`、`optHtml2docx`、`settings` 共 4 行.
+- 測試:`api-rmApiServerLimit`〈使用Word之時限〉;`api-rmApiServer`〈只轉交白名單鍵…〉(預設值).
+
+### R-LIM-6 定期清理只刪本套件自己寫出之名稱與種類,失敗不影響服務(2026-12-25)
+
+- 規則:工作資料夾內本套件寫出者只有兩類,命名之產生(`genJobName`、`genFpTmpl`)與辨認(`kindOfWorkName`)集中於 `src/utils.mjs` 同一處,他處不得自組或自判:
+
+| 類別 | 名稱(全文相符) | 種類 | 1.0.90(含)以前之命名 |
+|---|---|---|---|
+| 作業夾 | `job_<16 個英數>` | 資料夾 | `job_<13 位毫秒時戳>_<1 至 6 個小寫英數>` |
+| 暫存模板 | `tmpl_<數字>.<8 個英數>.docx`(wsemi `genTmpFilePath` 之格式) | 一般檔案 | `tmpl_<13 位毫秒時戳>_<1 至 6 個小寫英數>.docx` |
+
+- `cleanWorkDir` 只刪名稱與種類皆符合且逾 `msAge` 者;名稱相符之連結依其自身之時間判定,只刪連結.其餘名稱不論多相近、放了多久,一律不動.個別項目刪不掉者(如被占用)略過而不拋錯,其後各項照常處理,該項留待其後之清理(其內已刪去部分內容者時間會更新,約再過 `msAge` 才刪);why:拋錯者會使服務不能啟動,其後各項也不清理.
+- why:只比前綴會把使用者自己之檔案或整個資料夾(如 `tmpl_company.docx`)當成本套件所留而刪除,無法復原;產生與辨認分處兩地者,日後只改一邊即不再清除.
+- 工作資料夾與模板資料夾本身可以是目錄連結:`cleanWorkDir` 與 `listTemplates` 之 `fsIsFolder` 給 `{ followLink: true }`.wsemi 之 `fsIsFolder` 預設不跟進連結,未給者整夾不清理、模板清單為空,而且沒有任何提示.
+- `rmApiServer` 於啟動時與其後每小時各清理一次.啟動時失敗者拋錯而不能啟動;每小時之回調自行接住拋錯,記一則 `[w-md2docx rmApiServer] cleanup failed`(R-SEC-6),下一小時再試.why:計時器回調之拋錯無人接住,會結束整個行程.
+- 改 `job_`、`tmpl_` 之命名或升 wsemi 而 `genID`、`genTmpFilePath` 之格式改變時,舊格式須併入 `kindOfWorkName`,舊版留下者才清得掉.
+- 盤點:Grep `job_|tmpl_` `src/`,產生與辨認只在 `utils.mjs` 之上述三個函數(`transErrAsset` 由訊息內之路徑找作業夾者除外);Grep `cleanWorkDir\(|genFpTmpl\(|genJobName\(` `src/`,呼叫處為 `rmApiServer.mjs` 之清理 2 處與暫存模板 1 處、`cvMdTo.mjs` 之作業夾 1 處;Grep `fsIsFolder\((dirWork|dirTemplates)` `src/`,2 處皆給 `followLink`.
+- 測試:`unit-utils`〈cleanWorkDir〉(相近名稱之檔案與資料夾各一輪、種類不符、舊命名、產生與辨認互相釘住、工作夾為連結、個別項目暫時刪不掉);`api-rmApiServerLimit`〈殘留之清理〉(啟動與每小時之接線、失敗後服務照常、工作夾與模板夾為連結).
 
 ## 三、破壞性變更紀錄
 
-見 `README.md`〈Breaking changes〉(前輪:中介 html 不自足、內嵌圖之格式與尺寸、缺圖一律 reject 與 `allowMissingAssets` 移除、解析不到之圖 reject、`cvMdTo` 回傳自足 html、`checkDocxReady` 改 async 與 `getFpExe` 移除、硬上限之明確錯誤;md96:`toc.titleStyle` 預設改為中性之 `報告目錄標題`、原模板移除並改附中性 `temp.docx`,見 R-TPL-1;md1069:README 第 10~16 項,服務端與用戶端給了而無效之 opt 改拒、請求白名單、base64 嚴格、訊息不含值與 500 固定訊息、暫存檔與工作夾命名,見 R-SEC-1~4;md1080:README 第 17~21 項,服務端拒夾外資源引用、請求之 `keepWork` 忽略、selftest 固定訊息、日誌只含固定詞彙、settings 之權杖遮罩、用戶端拒帶帳密之網址、`cvMdToDocx` 之 opt 檢查、w-md2html 1.1.80,見 R-SEC-2、3、5、6).
+見 `README.md`〈Breaking changes〉(前輪:中介 html 不自足、內嵌圖之格式與尺寸、缺圖一律 reject 與 `allowMissingAssets` 移除、解析不到之圖 reject、`cvMdTo` 回傳自足 html、`checkDocxReady` 改 async 與 `getFpExe` 移除、硬上限之明確錯誤;md96:`toc.titleStyle` 預設改為中性之 `報告目錄標題`、原模板移除並改附中性 `temp.docx`,見 R-TPL-1;md1069:README 第 10~16 項,服務端與用戶端給了而無效之 opt 改拒、請求白名單、base64 嚴格、訊息不含值與 500 固定訊息、暫存檔與工作夾命名,見 R-SEC-1~4;md1080:README 第 17~21 項,服務端拒夾外資源引用、請求之 `keepWork` 忽略、selftest 固定訊息、日誌只含固定詞彙、settings 之權杖遮罩、用戶端拒帶帳密之網址、`cvMdToDocx` 之 opt 檢查、w-md2html 1.1.80,見 R-SEC-2、3、5、6;gm1531:README 第 25~46 項,請求改由關卡檢查、失敗之回覆形狀統一、受理與等候與使用 Word 之上限、紀錄之標籤與摘要、檔名與附檔標頭、缺圖改列於 `missing`、清理只刪本套件所寫出者、不處理範圍請求、用戶端顯示服務端文字前先遮罩並壓成單行、用戶端拒無效之寫出位置、目錄以改名取代原檔、`cvMdTo` 之 `out` 之警告文字,見 R-SEC-2、3、4、6、7,R-OUT-1 與 R-LIM-3~6).
 
 ## 四、已知限制(不修,留待另案)
 
+- 整個請求須於約 300 秒內送完(Node 之 `server.requestTimeout` 預設),逾時回 400;路由之 `payload.timeout: false` 只關掉 hapi 自己之本體時限,不延長此值.要更久者由使用端調整回傳之 `server.listener.requestTimeout`.
+- (gm1531)JSON 本體之元素數沒有獨立上限,只受 `maxMb` 間接限制.
+- (gm1531)使用 Word 逾時只結束轉檔器或 `powershell.exe`,由它啟動之 WINWORD 可能留下;本套件不結束它,由 `GET /api/health` 之 `winwordProcesses` 看出.
+- (gm1531)缺圖之 `missing` 由訊息以 `, ` 切開,檔名本身含 `, ` 而有兩個以上缺圖時會多切一個.
+- (gm1531)`logDetail: true` 之輸出沒有 `kind`、`status`、`route`(關卡之行為),要分辨者用 `funLog`;檔案系統錯誤之路徑由關卡遮為 `***`,轉檔器之失敗為字串,其中之路徑照舊可見.
+- (gm1531)輸出檔名以 120 個字為限,表情符號以一字計而佔兩個 UTF-16 單位;工作夾路徑較長而檔名多為表情符號時,docx 之全路徑可能超過 Word 可開啟之長度而轉檔失敗(未以 Word 實測).
+- (gm1531)請求端離開後,其等候中之件照常開始或到期,不提前取消;服務停止時亦不清空佇列(佇列為整個行程共用).
 - `cvMdTo`/服務回傳 docx 以 base64 置於 JSON,合計 ≤ 約 401,866,734 位元組;改串流/檔案回傳為另案.
 - `rmApiClient` 夾帶資產/模板之請求端 JSON 受字串上限限制;資產單檔 > 2 GiB 時為通用錯誤.
 - 內容非圖片但副檔名為 `.png` 之檔,Word 不報錯(w-html2docx 不偵測).

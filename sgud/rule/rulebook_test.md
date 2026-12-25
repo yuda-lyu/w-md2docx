@@ -11,6 +11,8 @@
 - 判準:上列 Grep 之每一處,實際啟動 Word 者所在檔為 `unit-cvMdToDocx.test.mjs`;否則為違規.
 - 共用夾具:`addDocxToc` 之測試夾具與檢查函數(`bodyWord`、`sha`、`nTmpToc`、`snapPs1`)只定義於 `test/tools/tocFixture.mjs`,`unit-addDocxToc` 與 `unit-cvMdToDocx` 共用.
 - 測試分層:`unit-` 前綴含真 Word 者沿用既有慣例(`hasWord()` 守門).
+- 服務端走到轉 docx 之測試一律以 `test/tools/serverFake.mjs` 於子程序內執行(占住佇列後釋放、時限未生效等情形亦不會啟動 Word);更新目錄須走到者另給 `fakeToc: true`,把 `./addDocxToc.mjs` 換成只記錄設定之函數(`FAKE_TOC_REJECT` 可使其失敗),未給時不替換.直接測 `addDocxToc` 之等候時限者占住佇列而不釋放,由子程序結束收尾.
+- 要走到 `addDocxToc` 核對通過後之覆寫者,以 `runWithFakeHtml2docx` 之 `opt.fpWordDocx` 把 `addDocxToc` 所用之 `execProcess` 換成假函數,將該檔(由 `simulateWordToc` 產生)當作 Word 另存之結果;不起 `powershell.exe`.假的寫檔失敗、占用與行程中止一律於該子程序內改寫 `fs`,不影響 mocha 行程.
 
 ### R-TEST-2 轉檔器 htmlToDocx.exe 於測試端集中取得:帶跨程序鎖只下載一次,`before` 時限取自 wsemi 之 `fsEnsureBinsBudget` 並取並行兩倍(2026-11-25)
 
@@ -35,9 +37,13 @@
 | `test/tools/hfFixture.mjs`、`wordPdf.mjs` | `unit-cvMdToDocx`〈封面無頁首頁尾與頁碼〉 |
 | `src/templates/*`(模板)、`src/rmApiServer.mjs` 之 `templateDef` | `unit-docxToc`、`unit-cvMdToDocx`(真 Word,R-TPL-1)、`api-rmApiServer`、`api-rmApiClient`,以及凡以模板為 fixture 者(`test/tools/docxFixture.mjs`、圖高/行格線案) |
 | `src/docxKeep.mjs`、`docxXml.mjs` | `unit-docxKeep`、`unit-cvMdToDocx` |
-| `src/rmApiServer.mjs`、`rmApiClient.mjs` | `api-rmApiServer`、`api-rmApiClient` |
+| `src/rmApiServer.mjs`、`rmApiClient.mjs` | `api-rmApiServer`、`api-rmApiServerGate`、`api-rmApiServerLimit`、`api-rmApiClient` |
+| 升 w-serv-gate(R-SEC-3、4、6、7) | `api-rmApiServerGate`、`api-rmApiServerLimit`、`api-rmApiServer`、`api-rmApiClient` |
+| `runExclusive`、`queueTimeoutMs` 之接線、`maxQueue`、`wordTimeoutMs`(R-LIM-3~5) | `unit-utils`、`api-rmApiServerLimit`、`unit-addDocxToc`、`unit-cvMdToDocx` |
+| 作業夾與暫存模板之命名、`cleanWorkDir`、升 wsemi 而 `genID` 或 `genTmpFilePath` 之格式改變(R-LIM-6) | `unit-utils`〈cleanWorkDir〉、`api-rmApiServerLimit`〈殘留之清理〉、`unit-cvMdTo`、`api-rmApiServer` |
+| `test/tools/fakeHtml2docx.mjs`、`serverFake.mjs`(於子程序內以假轉檔器執行服務) | 用到者:`api-rmApiServer`、`api-rmApiServerGate`、`api-rmApiServerLimit`、`api-rmApiClient`、`unit-cvMdTo`、`unit-cvMdToDocx`、`unit-cvMdToDocxImg`、`unit-addDocxToc` |
 | `test/tools/serverChild.mjs`、`rmApiServerChild.mjs`(以子行程啟動服務、以原始 socket 送請求,R-SEC-7) | `api-rmApiServer`〈請求目標之檢查〉 |
-| `src/utils.mjs` 之白名單常數、`normMd2htmlReq`／`normHtml2docxReq`、`isTokenEqual`(R-SEC-1、R-SEC-4) | `unit-utils`、`api-rmApiServer`,並同步 README〈Security and input checks〉之表 |
+| `src/utils.mjs` 之白名單常數、`normMd2htmlReq`／`normHtml2docxReq`(R-SEC-1) | `unit-utils`、`api-rmApiServer`,並同步 README〈Security and input checks〉之表 |
 | 升 w-md2html / w-html2docx | 全套 `npm test`(真 Word,經 `quiet-run --lock`) |
 | `src/utils.mjs` 之 `checkDocxReady`、`src/rmApiServer.mjs` 之 `getState`、`test/tools/foreignBinLock.mjs`(R-DIAG-2) | `unit-utils`〈checkDocxReady〉、`api-rmApiServer`、`unit-binEnsure`(同用 `mkForeignLock`)、`api-rmApiClient`(health) |
 | 升 wsemi、`test/tools/binEnsure.mjs`、`binEnsureChild.mjs`、任一測試檔之 `ensureHtmlToDocxBin` 接線(R-TEST-2) | `unit-binEnsure`、`unit-utils`、`unit-cvMdToDocx`;收尾清空 `node_modules/w-html2docx/bin-cache`(先確認無目錄連結)後平行全套,以 fetch 計數或事件確認只下載 1 次 |

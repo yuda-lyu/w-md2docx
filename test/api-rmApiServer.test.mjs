@@ -74,19 +74,19 @@ describe('rmApiServer', function() {
         let res = await fetch(`${url}/api/health`)
         assert.strict.equal(res.status, 401)
         let r = await res.json()
-        assert.strict.deepEqual(r, { success: false, error: 'unauthorized: a valid x-api-token header is required' })
+        assert.strict.deepEqual(r, { success: false, error: 'unauthorized' })
         let res2 = await post({ md: '# t', out: 'html' }, '', 'bad')
         assert.strict.equal(res2.status, 401)
     })
 
-    //MD-D1: 有效權杖於/api/*必驗(含未定義之路由, 先401而非404); MD-D9: 等長而內容不同、前綴相同、大小寫不同者皆拒
-    it('/api/* 權杖比對: 等長錯值、前綴、大小寫不同皆401; 未定義之/api/路由亦須權杖', async function() {
+    //R-SEC-4: 驗證由各路由宣告, 未知路徑不屬任何路由, 不論有無權杖皆404; MD-D9: 等長而內容不同、前綴相同、大小寫不同者皆拒
+    it('/api/* 權杖比對: 等長錯值、前綴、大小寫不同皆401; 未定義之/api/路由不論有無權杖皆404', async function() {
         for (let tk of ['tk-tesT', 'tk-tes', 'tk-test-', 'TK-TEST']) {
             let res = await fetch(`${url}/api/health`, { headers: { 'x-api-token': tk } })
             assert.strict.equal(res.status, 401, tk)
         }
         let res1 = await fetch(`${url}/api/nope`)
-        assert.strict.equal(res1.status, 401)
+        assert.strict.equal(res1.status, 404)
         let res2 = await fetch(`${url}/api/nope`, { headers: { 'x-api-token': token } })
         assert.strict.equal(res2.status, 404)
     })
@@ -253,7 +253,7 @@ describe('rmApiServer', function() {
     it('POST /api/convert 轉檔錯誤(資產缺漏)回500', async function() {
         let res = await post({ md: '# t\n\n<img src="no.png" />', out: 'html' })
         assert.strict.equal(res.status, 500)
-        assert.strict.deepEqual(await res.json(), { success: false, error: 'Failed to convert md to html: the referenced file (no.png) does not exist, please make sure it is included in assets' })
+        assert.strict.deepEqual(await res.json(), { missing: ['no.png'], success: false, error: 'the referenced asset does not exist, please make sure it is included in assets' })
     })
 
     it('POST /api/convert?download=1 單一格式直接回二進位, 中文檔名走filename*', async function() {
@@ -312,6 +312,7 @@ describe('rmApiServer', function() {
     it('opt之token、host、port、dirWork給了而無效即reject, 訊息固定且不建工作夾', async function() {
         let dirNew = path.resolve(fdTmp, 'work-reject')
         let msgToken = 'invalid opt.token: must be an empty string or a string that is not only whitespace'
+        let msgTokenFmt = 'createServGate: invalid opt.token: must be a string of 1 to 4096 visible ASCII characters without spaces' //格式由關卡判定
         let msgHost = 'invalid opt.host: must be a non-empty string'
         let msgPort = 'invalid opt.port: must be an integer from 0 to 65535'
         let msgDirWork = 'invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)'
@@ -319,6 +320,9 @@ describe('rmApiServer', function() {
             [{ token: 5 }, msgToken],
             [{ token: '   ' }, msgToken],
             [{ token: true }, msgToken],
+            [{ token: 'a b' }, msgTokenFmt],
+            [{ token: `${String.fromCharCode(233)}1` }, msgTokenFmt],
+            [{ token: 'a'.repeat(4097) }, msgTokenFmt],
             [{ host: '' }, msgHost],
             [{ host: '  ' }, msgHost],
             [{ host: 5 }, msgHost],
@@ -554,7 +558,7 @@ describe('rmApiServer', function() {
     })
 
     //MD-D2: 請求之optHtml2docx只轉交排版類白名單鍵(fontFamilies、imgRatioWidthMax、imgRatioHeightMax、imgHeightReserveLines);
-    //  timeout(逾時後經COM啟動之WINWORD殘留)、saveRetryCount、saveRetryInterval、fpInTemp(服務端本機路徑)與未列之鍵忽略而不拒絕;
+    //  timeout(由服務端之opt.wordTimeoutMs決定, 預設30分鐘)、saveRetryCount、saveRetryInterval、fpInTemp(服務端本機路徑)與未列之鍵忽略而不拒絕;
     //  服務端無可用模板時請求之fpInTemp亦不得到達w-html2docx; optMd2html之htmlTemp亦不進入交予Word之中介html
     it('POST /api/convert optHtml2docx與optMd2html: 只轉交白名單鍵, timeout、saveRetry*、fpInTemp、htmlTemp與未列之鍵不轉交(子程序以假轉檔器記錄所收設定)', function() {
         this.timeout(180000)
@@ -606,7 +610,7 @@ describe('rmApiServer', function() {
         assert.strict.equal(res.status, 200)
         assert.strict.equal(res.success, true)
         assert.strict.equal(res.template, 'none') //服務端無可用模板
-        assert.strict.deepEqual(res.opts, [{ fontFamilies: ['ZzFont'], imgRatioWidthMax: 0.5, imgRatioHeightMax: 0.6, imgHeightReserveLines: 3 }])
+        assert.strict.deepEqual(res.opts, [{ fontFamilies: ['ZzFont'], imgRatioWidthMax: 0.5, imgRatioHeightMax: 0.6, imgHeightReserveLines: 3, timeout: 1800000 }])
         assert.strict.equal(res.border, true) //正對照: optMd2html之白名單鍵進入中介html
         assert.strict.equal(res.temp, false)
     })
@@ -644,15 +648,14 @@ describe('rmApiServer', function() {
         assert.strict.equal(res.template, 'request')
         assert.strict.equal(res.fpTemps.length, 1)
         assert.strict.equal(path.dirname(res.fpTemps[0]), dirWorkTpl)
-        assert.strict.equal(path.basename(res.fpTemps[0]).startsWith('tmpl_'), true, res.fpTemps[0])
-        assert.strict.equal(res.fpTemps[0].endsWith('.docx'), true, res.fpTemps[0])
+        assert.strict.equal(/^tmpl_\d+\.[0-9A-Za-z]{8}\.docx$/.test(path.basename(res.fpTemps[0])), true, res.fpTemps[0]) //清理依此命名辨認(R-LIM-6)
         assert.strict.deepEqual(res.sizes, [fs.statSync(fpTpl).size]) //轉檔器被呼叫時暫存模板已完整寫入
         assert.strict.deepEqual(fs.readdirSync(dirWorkTpl).filter((v) => v.startsWith('tmpl_')), [])
     })
 
     //MD-D5: 轉檔失敗(非輸入錯誤)回500與固定訊息, 不回傳服務端內部訊息(含路徑)
-    //dspec D2: 服務端日誌預設只記固定詞彙之摘要(階段與錯誤類型), 不含轉檔器原文; opt.logDetail為true時記遮罩後之原文, opt.funLog收(label, safe, detail)
-    //  selftest失敗亦回固定訊息(保留env欄位)
+    //R-SEC-6: 紀錄由關卡輸出, 預設只記固定詞彙之摘要, 不含轉檔器原文; opt.logDetail為true時改記遮罩後之Error, opt.funLog收(label, safe, detail), detail為遮罩後之Error
+    //  未設token者啟動時另有一則提示; selftest失敗亦回固定訊息(保留ms與env欄位)
     it('POST /api/convert與GET /api/selftest 轉檔器失敗: 回500與固定訊息; 日誌預設只記摘要, logDetail與funLog才有原文(子程序以假轉檔器reject)', function() {
         this.timeout(180000)
         if (process.platform !== 'win32') {
@@ -667,11 +670,16 @@ describe('rmApiServer', function() {
             `let m = await import(process.env.T_MOD)`,
             `let funs = []`,
             `let runs = []`,
-            `for (let o of [{}, { logDetail: true }, { funLog: (...a) => { funs.push(a) } }, { logDetail: true, token: 'zz-secret-token' }]) {`,
+            `let plain = (v) => v instanceof Error ? { isErr: true, message: v.message, stack: v.stack } : v`, //Error經JSON.stringify只得{}
+            `for (let o of [{}, { logDetail: true }, { funLog: (...a) => { funs.push(a.map(plain)) } }, { logDetail: true, token: 'zz-secret-token' }]) {`,
             `    logs.length = 0`,
             `    kinds.length = 0`,
             `    funs.length = 0`,
             `    let s = await m.default({ port: 0, host: '127.0.0.1', dirWork: process.env.T_WORK, ...o })`,
+            `    let startup = { logs: [...logs], kinds: [...kinds], funs: [...funs] }`,
+            `    logs.length = 0`,
+            `    kinds.length = 0`,
+            `    funs.length = 0`,
             `    let u = 'http://127.0.0.1:' + s.server.info.port`,
             `    let hd = o.token ? { 'x-api-token': o.token } : {}`,
             `    let res = await fetch(u + '/api/convert', { method: 'POST', headers: { 'content-type': 'application/json', ...hd }, body: JSON.stringify({ md: '# t', out: 'docx' }) })`,
@@ -682,7 +690,7 @@ describe('rmApiServer', function() {
             `    let res2 = await fetch(u + '/api/selftest', { headers: hd })`,
             `    let selftest = { status: res2.status, body: await res2.json(), logs: [...logs], kinds: [...kinds], funs: [...funs] }`,
             `    await s.stop()`,
-            `    runs.push({ convert, selftest })`,
+            `    runs.push({ startup, convert, selftest })`,
             `}`,
             `process.stdout.write('@@RESULT@@' + JSON.stringify(runs))`,
         ].join('\n')
@@ -702,17 +710,26 @@ describe('rmApiServer', function() {
                 assert.strict.equal(hasRaw(JSON.stringify(r[k].body.error)), false, `${i} ${k}`)
             }
             assert.strict.deepEqual(r.convert.body, { success: false, error: msgFailed }, String(i))
-            assert.strict.deepEqual(Object.keys(r.selftest.body), ['success', 'error', 'ms', 'env'], String(i))
+            assert.strict.deepEqual(Object.keys(r.selftest.body), ['ms', 'env', 'success', 'error'], String(i))
             assert.strict.equal(r.selftest.body.env.dirWork, path.resolve(fdTmp, 'work-err'), String(i))
         }
-        //標籤依來源(轉檔、自我檢測)而異, 固定詞彙
-        let labels = { convert: '[w-md2docx rmApiServer] failed to convert', selftest: '[w-md2docx rmApiServer] failed to run the self test' }
-        //預設: 每次失敗經console.error記一則摘要, 帶標籤、階段(固定詞彙)與錯誤類型, 不含原文
+        //啟動提示: 未設token者一則, 有funLog者只交給它; 有token者沒有
+        let notice = '[w-md2docx rmApiServer] no verification is set, anyone who can connect can use this service; set opt.token to require it'
+        assert.strict.deepEqual(runs.map((r) => r.startup), [
+            { logs: [notice], kinds: ['warn'], funs: [] },
+            { logs: [notice], kinds: ['warn'], funs: [] },
+            { logs: [], kinds: [], funs: [[notice, {}]] },
+            { logs: [], kinds: [], funs: [] },
+        ])
+        //標籤一律相同, 來源由摘要之route分辨
+        let label = '[w-md2docx rmApiServer] request failed'
+        let routes = { convert: 'POST /api/convert', selftest: 'GET /api/selftest' }
+        //預設: 每次失敗經console.error記一則摘要, 帶標籤、kind(固定詞彙)與錯誤類型, 不含原文
         for (let k of ['convert', 'selftest']) {
             let logs = runs[0][k].logs
             assert.strict.equal(logs.length, 1, `${k} ${logs.join(' | ')}`)
-            assert.strict.equal(logs[0].startsWith(labels[k] + ' '), true, logs[0])
-            assert.strict.equal(logs[0].includes('html2docx'), true, logs[0])
+            assert.strict.equal(logs[0].startsWith(label + ' '), true, logs[0])
+            assert.strict.equal(logs[0].includes('html2docxFailed'), true, logs[0])
             assert.strict.equal(logs[0].includes('errType'), true, logs[0])
             assert.strict.equal(hasRaw(logs[0]), false, logs[0])
             assert.strict.deepEqual(runs[0][k].kinds, ['error'], k)
@@ -720,19 +737,20 @@ describe('rmApiServer', function() {
         //logDetail: 經console.error記原文
         for (let k of ['convert', 'selftest']) {
             assert.strict.equal(runs[1][k].logs.length, 1, runs[1][k].logs.join(' | '))
-            assert.strict.equal(runs[1][k].logs[0].startsWith(labels[k]), true, runs[1][k].logs[0])
+            assert.strict.equal(runs[1][k].logs[0].startsWith(label), true, runs[1][k].logs[0])
             assert.strict.equal(hasRaw(runs[1][k].logs[0]), true, runs[1][k].logs[0])
             assert.strict.deepEqual(runs[1][k].kinds, ['error'], k)
         }
-        //funLog: 取代console輸出, 收(label, safe, detail); safe為{stage, errType}(轉檔器以字串reject, 無errCode)
+        //funLog: 取代console輸出, 收(label, safe, detail); 轉檔器以字串reject者, detail仍為Error而原文在其message
         for (let k of ['convert', 'selftest']) {
             assert.strict.deepEqual(runs[2][k].logs, [], k)
             assert.strict.equal(runs[2][k].funs.length, 1, k)
-            let [label, safe, detail] = runs[2][k].funs[0]
-            assert.strict.equal(label, labels[k], k)
-            assert.strict.deepEqual(safe, { stage: 'html2docx', errType: 'string' }, k)
+            let [tag, safe, detail] = runs[2][k].funs[0]
+            assert.strict.equal(tag, label, k)
+            assert.strict.deepEqual(safe, { kind: 'html2docxFailed', reason: 'genFail', status: 500, route: routes[k], errType: 'Error' }, k)
             assert.strict.equal(hasRaw(JSON.stringify(safe)), false, k)
-            assert.strict.equal(hasRaw(JSON.stringify(detail)), true, k)
+            assert.strict.equal(detail.isErr, true, k)
+            assert.strict.equal(hasRaw(detail.message), true, k)
         }
         //logDetail且設token: 原文中之權杖遮罩
         for (let k of ['convert', 'selftest']) {
@@ -991,13 +1009,13 @@ describe('rmApiServer', function() {
 
     })
 
-    //請求目標不含路徑者(request.path為空字串)一律回400, 不論有無設定token; 含路徑者不受影響(規則帳本 R-SEC-7)
+    //請求目標不含路徑者一律由關卡回400, 不論有無設定token; 含路徑者不受影響(規則帳本 R-SEC-7)
     //  請求目標須逐字送出, 故以原始socket送(fetch會將網址正規化); 服務以子行程啟動, 每格另以一般請求確認其後照常受理
     describe('請求目標之檢查', function() {
 
         let methods = ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS']
         let targets = ['x://h.test', 'x://h.test?a=1']
-        let errNoPath = 'invalid request target: must contain a path'
+        let errNoPath = 'bad request'
         let json = { 'content-type': 'application/json' }
 
         let runNoPath = async (tk, dir) => {
@@ -1049,7 +1067,7 @@ describe('rmApiServer', function() {
             })
         }
 
-        it('含路徑者不受影響: 絕對形式之目標仍依其路徑受理並須權杖, 查無路由、OPTIONS * 之回應不變', async function() {
+        it('含路徑者不受影響: 絕對形式之目標仍依其路徑受理並須權杖; 查無路由為404, OPTIONS * 為400, 皆為本套件之回覆形狀', async function() {
             this.timeout(180000)
             let s = await startServerChild({ port: 0, host: '127.0.0.1', token, dirWork: path.resolve(fdTmp, 'work-haspath') })
             try {
@@ -1063,9 +1081,9 @@ describe('rmApiServer', function() {
                 assert.strict.deepEqual(await get('GET', 'x://h.test/?a=1'), service)
                 assert.strict.deepEqual(await get('GET', 'http://h.test'), service) //http之網址無路徑時依網址標準為'/'
                 assert.strict.deepEqual(await get('GET', '/?a=1'), service)
-                assert.strict.deepEqual(await get('GET', 'x://h.test/api/health'), { status: 401, res: 'unauthorized: a valid x-api-token header is required', message: undefined })
-                assert.strict.deepEqual(await get('GET', 'x://h.test/none'), { status: 404, res: 'Not Found', message: 'Not Found' })
-                assert.strict.deepEqual(await get('OPTIONS', '*'), { status: 400, res: 'Bad Request', message: 'Invalid URL' })
+                assert.strict.deepEqual(await get('GET', 'x://h.test/api/health'), { status: 401, res: 'unauthorized', message: undefined })
+                assert.strict.deepEqual(await get('GET', 'x://h.test/none'), { status: 404, res: 'not found', message: undefined })
+                assert.strict.deepEqual(await get('OPTIONS', '*'), { status: 400, res: 'bad request', message: undefined })
             }
             finally {
                 await s.stop()

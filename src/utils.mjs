@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import crypto from 'crypto'
 import { constants } from 'buffer'
 import get from 'lodash-es/get.js'
 import isstr from 'wsemi/src/isstr.mjs'
@@ -9,10 +8,14 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isb64 from 'wsemi/src/isb64.mjs'
+import genID from 'wsemi/src/genID.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import pmRetry from 'wsemi/src/pmRetry.mjs'
+import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
+import sanitizeFileName from 'wsemi/src/sanitizeFileName.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import WHtml2docx from 'w-html2docx/src/WHtml2docx.mjs'
 
@@ -107,8 +110,8 @@ function toErrText(err) {
 }
 
 
-//stageOfFail: 依轉檔錯誤訊息之固定前綴取轉檔階段名, 供服務端診斷摘要(固定詞彙, 不含訊息內容); 前綴須與cvMdToDocx、cvMdTo之reject訊息一致
-//  md2html、html2docx、keepCaption、toc, 其餘(含非字串)為other
+//stageOfFail: 依轉檔錯誤訊息之固定前綴取轉檔階段名, 供服務端決定失敗之kind(固定詞彙, 不含訊息內容, 見rmApiServer之toFail); 前綴須與cvMdToDocx、cvMdTo之reject訊息一致
+//  md2html、html2docx、keepCaption、toc, 其餘(含非字串)為other; 等候Word逾時者亦帶階段前綴, 由服務端先以全文辨認
 function stageOfFail(msg) {
     if (!isstr(msg)) {
         return 'other'
@@ -132,7 +135,7 @@ function stageOfFail(msg) {
 /**
  * 重試短暫被鎖定之檔案操作
  *
- * Windows下新建檔案常被防毒或索引器即時掃描而短暫鎖定(EBUSY/EPERM)，遇此類錯誤時延遲後重試以提高穩定性，其餘錯誤直接拋出；重試以wsemi之pmRetry執行。
+ * Windows下新建檔案常被防毒或索引器即時掃描而短暫鎖定(EBUSY、EPERM、EACCES)，遇此類錯誤時延遲後重試以提高穩定性，其餘錯誤直接拋出；重試以wsemi之pmRetry執行。
  *
  * @param {Function} fun 輸入欲執行之函數，可回傳Promise
  * @param {Object} [opt={}] 輸入設定物件，預設{}
@@ -161,51 +164,68 @@ async function retryBusy(fun, opt = {}) {
         delayMs,
         shouldRetry: (r) => {
             let code = get(r, 'reason.code', '')
-            return r.status === 'rejected' && (code === 'EBUSY' || code === 'EPERM')
+            return r.status === 'rejected' && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')
         },
     })
 }
 
 
-//pmChain: docx 轉檔須逐一序列化
+//runWordOne: docx 轉檔須逐一序列化(wsemi pmKeyMutex, 整個行程共用一條佇列)
 //why: 底層係調用本機 Word(win32com)進行轉檔, 同時執行多份會相互干擾(共用 Word 實例、模板檔遭鎖定),
 //     故不論同時進來幾個請求, docx 階段一律排隊逐一執行; md 轉 html 為純 JS 不受此限
-let pmChain = Promise.resolve()
+let runWordOne = pmKeyMutex()
 let nQueue = 0
+
+//msgQueueTimeout: 等候Word逾opt.queueTimeoutMs而未開始者之固定訊息
+let msgQueueTimeout = 'the conversion did not start in time'
+
+
+//readQueueTimeoutMs: 由選項讀取器rd讀queueTimeoutMs(執行參數: 1至2147483647之整數毫秒, 數字字串亦可), 未給或非預期之輸入為null(不限等候)
+//  cvMdTo、cvMdToDocx、addDocxToc、runExclusive共用
+function readQueueTimeoutMs(rd) {
+    return rd.int('queueTimeoutMs', null, { use: 'timer', min: 1 }, 'an integer of milliseconds from 1 to 2147483647')
+}
 
 
 /**
  * 將函數排入Word轉檔佇列並逐一執行
  *
- * 底層係調用本機Word(win32com)轉檔，同時執行多份會相互干擾，故docx階段一律排隊逐一執行；前一件不論成敗均續行下一件。
+ * 底層係調用本機Word(win32com)轉檔，同時執行多份會相互干擾，故docx階段一律排隊逐一執行；前一件不論成敗均續行下一件。佇列為整個行程共用。
  *
  * @param {Function} fun 輸入欲執行之函數，可回傳Promise
- * @returns {Promise} 回傳Promise，resolve回傳fun之結果，reject回傳錯誤
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Integer} [opt.queueTimeoutMs=null] 輸入等候開始之時限毫秒數，1至2147483647之整數(數字字串亦可)，逾時未輪到者reject且fun永不執行，已開始者不受限；未給或非預期之輸入為不限等候，預設null
+ * @returns {Promise} 回傳Promise，resolve回傳fun之結果，reject回傳fun之錯誤；fun非函數時reject字串'fun must be a function'，等候逾時者reject字串'the conversion did not start in time'
  * @example
  *
  * let r = await runExclusive(() => WHtml2docx('./a.html', './a.docx'))
  *
  */
-function runExclusive(fun) {
+function runExclusive(fun, opt = {}) {
 
     //check
     if (!isfun(fun)) {
         return Promise.reject('fun must be a function')
     }
 
+    //queueTimeoutMs
+    let queueTimeoutMs = readQueueTimeoutMs(getOptReader('w-md2docx runExclusive', opt))
+
+    let started = false
     nQueue++
-    let pm = pmChain.then(fun, fun) //前一件不論成敗均續行
-    pmChain = pm.then(() => {
-        nQueue--
-    }, () => {
-        nQueue--
-    })
-    return pm
+    return runWordOne('word', () => {
+        started = true
+        return fun()
+    }, queueTimeoutMs === null ? {} : { waitMs: queueTimeoutMs })
+        .catch((err) => Promise.reject(started ? err : msgQueueTimeout)) //未開始而被拒者只有等候逾時; 不比對'exceeded waitMs', 因fun自己也可能以同一字串失敗
+        .finally(() => {
+            nQueue--
+        })
 }
 
 
 /**
- * 取當前排隊中(含執行中)之docx轉檔數
+ * 取當前排隊中(含執行中)之docx轉檔數，等候逾時者於reject時即不計
  *
  * @returns {Integer} 回傳排隊數整數
  * @example
@@ -359,7 +379,7 @@ function assertB64Fit(sizes) {
 /**
  * 取安全檔名主體
  *
- * 移除路徑成分、常見副檔名與跨平台非法字元，避免路徑穿越與寫檔失敗；無效輸入回傳'output'。
+ * 移除路徑成分、常見副檔名與開頭點號後，以wsemi之sanitizeFileName轉為Windows可用之檔名，避免路徑穿越與寫檔失敗：非法字元與控制字元各換為'_'，結尾之點與空格移除，Windows保留裝置名(如CON、NUL、COM1)前加'_'，超過120個字者截短(以字計而不拆開表情符號；最後一個點起之部分視為副檔名而儘量保留，故含點之長檔名所刪者為點之前之文字)；無效輸入回傳'output'。
  *
  * @param {String} name 輸入檔名字串
  * @returns {String} 回傳安全檔名主體字串
@@ -368,27 +388,19 @@ function assertB64Fit(sizes) {
  * console.log(toSafeName('../report/報告R00.01.md'))
  * // => '報告R00.01'
  *
+ * console.log(toSafeName('CON'))
+ * // => '_CON'
+ *
  * console.log(toSafeName(''))
  * // => 'output'
  *
  */
 function toSafeName(name) {
-    let s = ''
-    if (isstr(name)) {
-        s = name.trim()
-    }
-    if (s === '') {
-        return 'output'
-    }
+    let s = isstr(name) ? name.trim() : ''
     s = path.basename(s) //去除任何路徑成分
     s = s.replace(/\.(md|markdown|html|htm|docx)$/i, '') //去除常見副檔名
-    s = s.replace(/[\\/:*?"<>|\r\n\t]/g, '_') //Windows 非法字元
-    s = s.replace(/^\.+/, '') //去除開頭點號(避免隱藏檔與相對路徑)
-    s = s.trim()
-    if (s === '') {
-        return 'output'
-    }
-    return s.slice(0, 120)
+    s = s.replace(/^\.+/, '').trim() //去除開頭點號(避免隱藏檔與相對路徑)
+    return sanitizeFileName(s, { def: 'output', maxLength: 120 })
 }
 
 
@@ -505,15 +517,50 @@ function writeAssets(dirJob, assets) {
 }
 
 
+//工作資料夾內本套件自己寫出之兩類項目, 其命名之產生(genJobName、genFpTmpl)與辨認(kindOfWorkName)集中於此, 改名時須一併改
+//  作業夾: job_<16個英數>
+//  暫存模板: tmpl_<pid>.<8個英數>.docx, 為wsemi genTmpFilePath之格式
+//  兩類於1.0.90(含)以前皆為<前綴><毫秒時戳>_<1至6個小寫英數>, 舊版留下者仍須認得
+
+
+//genJobName: 產生作業夾之名稱
+function genJobName() {
+    return `job_${genID(16)}`
+}
+
+
+//genFpTmpl: 產生暫存模板之絕對路徑(不建檔)
+function genFpTmpl(dirWork) {
+    return genTmpFilePath('docx', { prefix: 'tmpl_', fd: dirWork })
+}
+
+
+//kindOfWorkName: 依名稱全文辨認, 作業夾為'job', 暫存模板為'tmpl', 其餘為''
+//why: 只比前綴會把使用者自己之檔案與資料夾(如 tmpl_company.docx)當成本套件所留而刪除, 無法復原
+function kindOfWorkName(fn) {
+    if (/^job_(?:[0-9A-Za-z]{16}|\d{13}_[0-9a-z]{1,6})$/.test(fn)) {
+        return 'job'
+    }
+    if (/^tmpl_(?:\d+\.[0-9A-Za-z]{8}|\d{13}_[0-9a-z]{1,6})\.docx$/.test(fn)) {
+        return 'tmpl'
+    }
+    return ''
+}
+
+
 /**
- * 清除工作資料夾內逾時未刪之作業夾(前綴job_)
+ * 清除工作資料夾內逾時未刪之作業夾與暫存模板
  *
- * 工作資料夾不存在時自動建立。msAge決定刪除時機，給了而無效時拋錯而不刪除(dspec K3例外之鍵)。
+ * 只刪本套件自己寫出之名稱與種類：作業夾為名稱全文符合'job_<16個英數>'之資料夾，暫存模板為名稱全文符合'tmpl_<pid>.<8個英數>.docx'之一般檔案，1.0.90(含)以前之命名('job_<毫秒時戳>_<1至6個小寫英數>'與'tmpl_<毫秒時戳>_<1至6個小寫英數>.docx')亦認得；其餘不論名稱多相近、放了多久，一律不動。兩類依同一msAge判定。
+ *
+ * 名稱相符之連結依其自身之時間判定，只刪連結而不動其目標；作業夾內之連結亦同。工作資料夾本身可以是連結，不存在時自動建立。msAge決定刪除時機，給了而無效時拋錯而不刪除(dspec K3例外之鍵)。工作資料夾無法建立或列出時拋錯，個別項目刪不掉者略過，留待其後之清理(其內已刪去部分內容者時間會更新，約再過msAge才刪)。
+ *
+ * 轉檔服務於啟動時與其後每小時呼叫本函數；直接呼叫cvMdTo而沒有起服務者，行程被強制結束時留下之作業夾不會自動清除，可自行呼叫本函數。
  *
  * @param {String} dirWork 輸入工作資料夾位置字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Number} [opt.msAge=21600000] 輸入視為逾時之毫秒數正數(數字字串亦可)，給了而非正數(0、負數、Infinity、'0x10'、非數字等)時同步拋出Error('invalid opt.msAge: must be a positive number of milliseconds')，opt給了而非一般物件時拋出Error('invalid opt: must be a readable object')，預設6小時(21600000)
- * @returns {Integer} 回傳刪除之作業夾數整數
+ * @returns {Integer} 回傳刪除之作業夾與暫存模板合計數整數
  * @example
  *
  * let n = cleanWorkDir('./tmp', { msAge: 3600 * 1000 })
@@ -531,20 +578,22 @@ function cleanWorkDir(dirWork, opt = {}) {
         return 0
     }
 
-    if (!fsIsFolder(dirWork)) {
+    if (!fsIsFolder(dirWork, { followLink: true })) { //工作夾本身可以是連結(如連到他磁碟)
         fs.mkdirSync(dirWork, { recursive: true })
         return 0
     }
     let n = 0
     let msNow = Date.now()
     for (let fn of fs.readdirSync(dirWork)) {
-        if (!fn.startsWith('job_')) {
+        let kind = kindOfWorkName(fn)
+        if (kind === '') {
             continue
         }
         let fp = path.resolve(dirWork, fn)
         try {
-            let st = fs.statSync(fp)
-            if (msNow - st.mtimeMs > msAge) {
+            let st = fs.lstatSync(fp) //不跟進連結: 連結依自己之時間判定, 目標已不存在者亦可刪除
+            let isOurs = st.isSymbolicLink() || (kind === 'job' ? st.isDirectory() : st.isFile())
+            if (isOurs && msNow - st.mtimeMs > msAge) {
                 fs.rmSync(fp, { recursive: true, force: true })
                 n++
             }
@@ -560,20 +609,34 @@ function cleanWorkDir(dirWork, opt = {}) {
 /**
  * 轉譯資產缺漏之錯誤訊息
  *
- * w-md2html於md引用之圖片不存在時reject「N image file(s) do not exist:」後逐行列出缺圖之絕對路徑(含內部工作夾路徑)，此處改為可行動之提示並隱去工作路徑，缺1個或多個各依單複數；缺圖路徑不全在工作夾內(如md內寫絕對路徑)或非資產缺漏訊息則原樣回傳。w-html2docx於Word解析不到圖時每行列出之「unresolved linked picture: <來源>」，來源為工作夾內之本機路徑者亦隱去工作路徑，網址與工作夾外之路徑原樣。
+ * 處理下列兩類，其餘訊息原樣回傳：
+ *
+ * 一、缺圖：w-md2html於md引用之圖片不存在時reject「N image file(s) do not exist:」後逐行列出缺圖之絕對路徑(含內部工作夾路徑)，此處改為可行動之提示並隱去工作路徑，缺1個或多個各依單複數。給了dirJob者只移除該作業夾之前綴，任一個不在該作業夾內(如md內寫絕對路徑)即整則訊息原樣回傳，含完整路徑，路徑內另有job_開頭之資料夾者亦同。未給dirJob者以路徑內之job_開頭資料夾為作業夾，任一個不含該段即原樣回傳。
+ *
+ * 二、Word解析不到之圖：w-html2docx每行列出之「unresolved linked picture: <來源>」逐行各自處理。給了dirJob而來源在該作業夾內者只移除該作業夾之前綴；Word回報之來源寫法可能與dirJob不同，故比對時不分大小寫。不在其內或未給dirJob者，本機路徑移除至其內之job_開頭資料夾為止，不含該段者與網址原樣。
+ *
+ * 兩類於給了dirJob而路徑在其內時，其上層或其下另有job_開頭之資料夾者皆不受影響。
  *
  * @param {String} msg 輸入原始錯誤訊息字串
+ * @param {String} [dirJob=''] 輸入本次作業夾之絕對路徑字串，預設''
  * @returns {String} 回傳轉譯後錯誤訊息字串
  * @example
  *
  * console.log(transErrAsset('1 image file(s) do not exist:\nC:/tmp/job_1/pics/a.png'))
  * // => 'Failed to convert md to html: the referenced file (pics/a.png) does not exist, please make sure it is included in assets'
  *
+ * console.log(transErrAsset('1 image file(s) do not exist:\nC:/job_app/w/job_1/pics/a.png', 'C:/job_app/w/job_1'))
+ * // => 'Failed to convert md to html: the referenced file (pics/a.png) does not exist, please make sure it is included in assets'
+ *
  */
-function transErrAsset(msg) {
+function transErrAsset(msg, dirJob = '') {
     if (!isstr(msg)) {
         return toErrText(msg)
     }
+
+    //pre: 作業夾之前綴(含其後之'/', 使名稱只有開頭相同之另一資料夾不算在內), 未給dirJob為空字串
+    let pre = isestr(dirJob) ? `${dirJob.replace(/\\/g, '/')}/` : ''
+
     let mt = msg.match(/\d+ image file\(s\) do not exist:\r?\n([\s\S]*)$/)
     if (mt) {
         let rps = []
@@ -581,11 +644,19 @@ function transErrAsset(msg) {
             if (line.trim() === '') {
                 continue
             }
-            let m = line.match(/job_[^\\/]+[\\/](.+)$/)
+            let fp = line.replace(/\\/g, '/')
+            if (pre !== '') {
+                if (!fp.startsWith(pre)) {
+                    return msg
+                }
+                rps.push(fp.slice(pre.length))
+                continue
+            }
+            let m = fp.match(/job_[^/]+\/(.+)$/)
             if (!m) {
                 return msg
             }
-            rps.push(m[1].replace(/\\/g, '/'))
+            rps.push(m[1])
         }
         if (rps.length === 1) {
             return `Failed to convert md to html: the referenced file (${rps[0]}) does not exist, please make sure it is included in assets`
@@ -594,7 +665,14 @@ function transErrAsset(msg) {
             return `Failed to convert md to html: the referenced files (${rps.join(', ')}) do not exist, please make sure they are included in assets`
         }
     }
-    return msg.replace(/(unresolved linked picture: )[A-Za-z]:[\\/][^\r\n]*?job_[^\\/\r\n]+[\\/]([^\r\n]+)/g, (all, pre, rp) => `${pre}${rp.replace(/\\/g, '/')}`)
+    return msg.replace(/(unresolved linked picture: )([^\r\n]+)/g, (all, label, src) => {
+        let fp = src.replace(/\\/g, '/')
+        if (pre !== '' && fp.slice(0, pre.length).toLowerCase() === pre.toLowerCase()) {
+            return `${label}${fp.slice(pre.length)}`
+        }
+        let m = fp.match(/^[A-Za-z]:\/[\s\S]*?job_[^/]+\/([\s\S]+)$/) //src內沒有換行
+        return m ? `${label}${m[1]}` : all
+    })
 }
 
 
@@ -633,18 +711,18 @@ function normReqOpt(v, omit = []) {
 /**
  * 整理服務端請求之目錄設定
  *
- * 同normReqOpt，另移除timeoutMs：Word更新之逾時屬服務端資源控管，不由請求端決定，否則請求端可用極短逾時反覆中斷Word更新，使經COM啟動之WINWORD行程殘留。
+ * 同normReqOpt，另移除timeoutMs與queueTimeoutMs：Word更新之逾時與等候Word之時限屬服務端資源控管，由服務端決定；時限過短會中斷Word更新而留下WINWORD行程。
  *
  * @param {*} toc 輸入請求之toc
  * @returns {Boolean|Object} 回傳false、true或設定物件
  * @example
  *
- * console.log(normTocReq({ maxLevels: 2, timeoutMs: 1 }))
+ * console.log(normTocReq({ maxLevels: 2, timeoutMs: 1, queueTimeoutMs: 1 }))
  * // => { maxLevels: 2 }
  *
  */
 function normTocReq(toc) {
-    return normReqOpt(toc, ['timeoutMs'])
+    return normReqOpt(toc, ['timeoutMs', 'queueTimeoutMs'])
 }
 
 
@@ -720,33 +798,6 @@ function normHtml2docxReq(v) {
 }
 
 
-/**
- * 以固定時間比對兩個權杖字串
- *
- * 兩邊各取SHA-256摘要(等長)後以crypto.timingSafeEqual比對，比對時間不隨相同之前綴長度或權杖長度而變；任一方非字串回傳false。
- *
- * @param {String} a 輸入權杖字串
- * @param {String} b 輸入權杖字串
- * @returns {Boolean} 回傳是否相同布林值
- * @example
- *
- * console.log(isTokenEqual('abc', 'abc'))
- * // => true
- *
- * console.log(isTokenEqual('abd', 'abc'))
- * // => false
- *
- */
-function isTokenEqual(a, b) {
-    if (!isstr(a) || !isstr(b)) {
-        return false
-    }
-    let ha = crypto.createHash('sha256').update(a, 'utf8').digest()
-    let hb = crypto.createHash('sha256').update(b, 'utf8').digest()
-    return crypto.timingSafeEqual(ha, hb)
-}
-
-
 export {
     mimeHtml,
     mimeDocx,
@@ -755,6 +806,8 @@ export {
     toErrText,
     stageOfFail,
     retryBusy,
+    msgQueueTimeout,
+    readQueueTimeoutMs,
     runExclusive,
     getQueueSize,
     checkDocxReady,
@@ -763,6 +816,9 @@ export {
     toSafeName,
     resolveAssetPaths,
     writeAssets,
+    genJobName,
+    genFpTmpl,
+    kindOfWorkName,
     cleanWorkDir,
     transErrAsset,
     normReqOpt,
@@ -771,6 +827,5 @@ export {
     keysMd2htmlReq,
     keysHtml2docxReq,
     normMd2htmlReq,
-    normHtml2docxReq,
-    isTokenEqual
+    normHtml2docxReq
 }

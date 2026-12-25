@@ -21,7 +21,7 @@ import {
     normTocReq,
     normKeepReq
 } from '../src/utils.mjs'
-import * as U from '../src/utils.mjs' //新增之具名匯出(isTokenEqual、normMd2htmlReq、normHtml2docxReq)以命名空間取得, 使改前之src仍可載入而只紅新案
+import * as U from '../src/utils.mjs' //新增之具名匯出(normMd2htmlReq、normHtml2docxReq、genJobName、genFpTmpl、kindOfWorkName)以命名空間取得, 使改前之src仍可載入而只紅新案
 import { BIN_ENSURE_TIMEOUT_MS, ensureHtmlToDocxBin } from './tools/binEnsure.mjs'
 import { withForeignBinLock } from './tools/foreignBinLock.mjs'
 
@@ -70,19 +70,6 @@ describe('utils', function() {
             assert.strict.equal(toErrText(null), '')
             assert.strict.equal(toErrText(undefined), '')
             assert.strict.equal(toErrText(new Error('')), '')
-        })
-
-    })
-
-    //MD-D9: 權杖以兩邊之等長摘要經crypto.timingSafeEqual比對
-    describe('isTokenEqual', function() {
-
-        it('相同為true; 等長而內容不同、前綴、大小寫、非字串皆為false', function() {
-            assert.strict.equal(U.isTokenEqual('tk-test', 'tk-test'), true)
-            assert.strict.equal(U.isTokenEqual('中文權杖', '中文權杖'), true)
-            for (let [a, b] of [['tk-tesT', 'tk-test'], ['tk-tes', 'tk-test'], ['tk-test-', 'tk-test'], ['', 'tk-test'], ['TK-TEST', 'tk-test'], [['tk-test'], 'tk-test'], [null, 'tk-test'], [undefined, 'tk-test'], [5, '5']]) {
-                assert.strict.equal(U.isTokenEqual(a, b), false, JSON.stringify([a, b]))
-            }
         })
 
     })
@@ -191,6 +178,24 @@ describe('utils', function() {
             }, { delayMs: 5 })
             assert.strict.equal(r, 'ok')
             assert.strict.equal(n, 3)
+        })
+
+        //R-SEC-2: 可重試之代碼為EBUSY、EPERM、EACCES三者, 其餘(如ENOENT)只試一次
+        it('EACCES重試至成功; ENOENT不重試', async function() {
+            let run = async (code) => {
+                let n = 0
+                let r = await retryBusy(async () => {
+                    n++
+                    if (n === 1) {
+                        throw Object.assign(new Error('x'), { code })
+                    }
+                    return 'ok'
+                }, { delayMs: 5 })
+                    .catch((err) => err.code)
+                return { r, n }
+            }
+            assert.strict.deepEqual(await run('EACCES'), { r: 'ok', n: 2 })
+            assert.strict.deepEqual(await run('ENOENT'), { r: 'ENOENT', n: 1 })
         })
 
         it('非busy錯誤不重試, 直接拋出', async function() {
@@ -324,6 +329,72 @@ describe('utils', function() {
             assert.strict.equal(await p2, 'ok2')
             await sleep(5)
             assert.strict.equal(getQueueSize(), 0)
+        })
+
+    })
+
+    //R-LIM-4: 等候Word之時限由opt.queueTimeoutMs決定, 未給或無效為不限; 只限等候, 已開始者不受限
+    describe('runExclusive之queueTimeoutMs', function() {
+
+        //hold: 占住佇列直到呼叫release
+        let hold = () => {
+            let release = null
+            let pm = runExclusive(() => new Promise((resolve) => {
+                release = resolve
+            }))
+            return { pm, release: () => release() }
+        }
+
+        //getErr: 取失敗之錯誤; 10秒內未落定者回固定字串, 使案子轉紅而不懸置(佇列仍由finally釋放)
+        let getErr = (pm) => Promise.race([pm.then(() => 'done', (err) => err), sleep(10000).then(() => 'still waiting')])
+
+        it('等候逾時: reject固定字串, fun不執行, 佇列數立即少1; 其後之件照常執行', async function() {
+            let h = hold()
+            let nRun = 0
+            try {
+                let pm = runExclusive(() => {
+                    nRun++
+                }, { queueTimeoutMs: 30 })
+                assert.strict.equal(getQueueSize(), 2)
+                assert.strict.equal(await getErr(pm), 'the conversion did not start in time')
+                assert.strict.equal(getQueueSize(), 1) //只剩占住者
+            }
+            finally {
+                h.release()
+            }
+            await h.pm
+            assert.strict.equal(await runExclusive(() => 'next', { queueTimeoutMs: 30000 }), 'next')
+            assert.strict.equal(nRun, 0) //逾時者於輪到時亦不執行
+            assert.strict.equal(getQueueSize(), 0)
+        })
+
+        it('已開始者不受限', async function() {
+            let r = await runExclusive(async () => {
+                await sleep(80)
+                return 'done'
+            }, { queueTimeoutMs: 20 })
+            assert.strict.equal(r, 'done')
+        })
+
+        it('fun自己以exceeded waitMs失敗者原樣交出, 不當成等候逾時', async function() {
+            await assert.rejects(runExclusive(() => Promise.reject('exceeded waitMs'), { queueTimeoutMs: 30000 }), (e) => e === 'exceeded waitMs')
+            await assert.rejects(runExclusive(() => {
+                throw new Error('sync')
+            }, { queueTimeoutMs: 30000 }), (e) => e instanceof Error && e.message === 'sync')
+        })
+
+        it('無效值與未給為不限等候; 數字字串照用', async function() {
+            let h = hold()
+            let pms = [0, -1, 1.5, 'x', Infinity, 2147483648, null, undefined].map((queueTimeoutMs) => runExclusive(() => 'ok', { queueTimeoutMs }))
+            try {
+                assert.strict.equal(await getErr(runExclusive(() => 'ok', { queueTimeoutMs: '40' })), 'the conversion did not start in time') //已等過40毫秒, 其餘仍在等候
+                assert.strict.equal(getQueueSize(), 1 + pms.length)
+            }
+            finally {
+                h.release()
+            }
+            assert.strict.deepEqual(await Promise.all(pms), pms.map(() => 'ok'))
+            await h.pm
         })
 
     })
@@ -650,6 +721,30 @@ describe('utils', function() {
             assert.strict.equal(toSafeName('x'.repeat(200)).length, 120)
         })
 
+        it('去除開頭點號後再去空白; 副檔名前後之空白不影響其移除; 副檔名md、markdown、html、htm皆去除', function() {
+            for (let name of ['. a', ' a.md ', 'a.md', 'a.markdown', 'a.html', 'a.htm']) {
+                assert.strict.equal(toSafeName(name), 'a', JSON.stringify(name))
+            }
+        })
+
+        //dspec: 一律得到Windows可用之檔名(保留裝置名、結尾點號、控制字元、切開之表情符號皆會使寫檔失敗)
+        it('保留裝置名前加底線; 結尾點號移除; 控制字元換為底線; 以字計長度而不切開表情符號', function() {
+            let bell = String.fromCharCode(7)
+            let face = String.fromCodePoint(0x1F600)
+            let cases = [
+                ['CON', '_CON'],
+                ['nul.md', '_nul'],
+                ['COM1.x', '_COM1.x'],
+                ['end.', 'end'],
+                ['end..md', 'end'],
+                [`a${bell}b`, 'a_b'],
+                [`${'a'.repeat(119)}${face}b`, `${'a'.repeat(119)}${face}`],
+            ]
+            for (let [name, exp] of cases) {
+                assert.strict.equal(toSafeName(name), exp, JSON.stringify(name))
+            }
+        })
+
     })
 
     describe('resolveAssetPaths', function() {
@@ -748,6 +843,29 @@ describe('utils', function() {
 
     describe('cleanWorkDir', function() {
 
+        //job, tmpl: 本套件自己之命名(作業夾為16個英數, 暫存模板為wsemi genTmpFilePath之格式), 以k區分各項
+        let job = (k) => `job_${k.padEnd(16, '0')}`
+        let tmpl = (k) => `tmpl_123.${k.padEnd(8, '0')}.docx`
+
+        //age: 把檔案或資料夾之時間設為數小時前
+        let age = (fp, hours = 2) => {
+            let t = (Date.now() - hours * 3600 * 1000) / 1000
+            fs.utimesSync(fp, t, t)
+        }
+
+        //put: 於夾內建立一項逾時者, 種類為file或folder; 資料夾內放一檔
+        let put = (d, fn, kind) => {
+            let fp = path.resolve(d, fn)
+            if (kind === 'folder') {
+                fs.mkdirSync(fp, { recursive: true })
+                fs.writeFileSync(path.resolve(fp, 'keep.txt'), fn)
+            }
+            else {
+                fs.writeFileSync(fp, fn)
+            }
+            age(fp)
+        }
+
         it('非有效字串回0', function() {
             assert.strict.equal(cleanWorkDir(''), 0)
             assert.strict.equal(cleanWorkDir(null), 0)
@@ -762,8 +880,8 @@ describe('utils', function() {
 
         it('僅刪逾時之job_夾, 非job_與未逾時者保留', function() {
             let d = path.resolve(fdTmp, 'work_clean')
-            let dOld = path.resolve(d, 'job_old')
-            let dNew = path.resolve(d, 'job_new')
+            let dOld = path.resolve(d, job('old'))
+            let dNew = path.resolve(d, job('new'))
             let dOther = path.resolve(d, 'other_old')
             fs.mkdirSync(dOld, { recursive: true })
             fs.mkdirSync(dNew, { recursive: true })
@@ -778,11 +896,59 @@ describe('utils', function() {
             assert.strict.equal(fs.existsSync(dOther), true)
         })
 
+        //暫存模板(tmpl_)依同一msAge清除; 連結依自身之時間判定
+        it('逾時之tmpl_檔一併刪除並計入回傳值; 新建之連結不因目標舊而被刪; 其他名稱不動', function() {
+            let d = path.resolve(fdTmp, 'work_tmpl')
+            let dTarget = path.resolve(fdTmp, 'work_tmpl_target')
+            fs.mkdirSync(d, { recursive: true })
+            fs.mkdirSync(dTarget, { recursive: true })
+            fs.writeFileSync(path.resolve(dTarget, 'keep.txt'), 'keep')
+            let tOld = (Date.now() - 2 * 3600 * 1000) / 1000
+            for (let fn of [tmpl('x'), tmpl('y'), 'other.docx', `x${tmpl('z')}`]) {
+                fs.writeFileSync(path.resolve(d, fn), fn)
+                if (fn !== tmpl('y')) {
+                    fs.utimesSync(path.resolve(d, fn), tOld, tOld)
+                }
+            }
+            fs.symlinkSync(dTarget, path.resolve(d, job('link')), 'junction')
+            fs.utimesSync(dTarget, tOld, tOld)
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
+            assert.strict.deepEqual(fs.readdirSync(d).sort(), [job('link'), 'other.docx', tmpl('y'), `x${tmpl('z')}`])
+            assert.strict.equal(fs.readFileSync(path.resolve(dTarget, 'keep.txt'), 'utf8'), 'keep')
+        })
+
+        for (let kind of ['新', '舊', '已不存在']) {
+            it(`逾時之連結刪除而不動其目標: 目標${kind}`, function() {
+                let k = { 新: 'new', 舊: 'old', 已不存在: 'gone' }[kind]
+                let d = path.resolve(fdTmp, `work_link_${k}`)
+                let dTarget = path.resolve(fdTmp, `work_link_${k}_target`)
+                let fpLink = path.resolve(d, job('link'))
+                let fpKeep = path.resolve(dTarget, 'keep.txt')
+                fs.mkdirSync(d, { recursive: true })
+                fs.mkdirSync(dTarget, { recursive: true })
+                fs.writeFileSync(fpKeep, 'keep')
+                fs.symlinkSync(dTarget, fpLink, 'junction')
+                let tOld = (Date.now() - 2 * 3600 * 1000) / 1000
+                fs.lutimesSync(fpLink, tOld, tOld)
+                if (k === 'old') {
+                    fs.utimesSync(dTarget, tOld, tOld)
+                }
+                if (k === 'gone') {
+                    fs.rmSync(dTarget, { recursive: true })
+                }
+                assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
+                assert.strict.deepEqual(fs.readdirSync(d), [])
+                if (k !== 'gone') {
+                    assert.strict.equal(fs.readFileSync(fpKeep, 'utf8'), 'keep')
+                }
+            })
+        }
+
         //MD12(K3例外: 決定刪除時機之鍵): msAge給了而無效即拋錯且不刪除; 未給採預設6小時
         it('msAge給了而非正數即拋錯且不刪除任何作業夾; 未給採預設6小時', function() {
             let d = path.resolve(fdTmp, 'work_def')
-            let d5h = path.resolve(d, 'job_5h')
-            let d7h = path.resolve(d, 'job_7h')
+            let d5h = path.resolve(d, job('5h'))
+            let d7h = path.resolve(d, job('7h'))
             fs.mkdirSync(d5h, { recursive: true })
             fs.mkdirSync(d7h, { recursive: true })
             let t5 = (Date.now() - 5 * 3600 * 1000) / 1000
@@ -801,8 +967,8 @@ describe('utils', function() {
         //MD12: 預設6小時(21600000毫秒)之界線: 超過3秒者刪除, 未達1分鐘者保留
         it('msAge未給: 以21600000毫秒為界, 超過者刪除、未達者保留', function() {
             let d = path.resolve(fdTmp, 'work_edge')
-            let dOver = path.resolve(d, 'job_over')
-            let dUnder = path.resolve(d, 'job_under')
+            let dOver = path.resolve(d, job('over'))
+            let dUnder = path.resolve(d, job('under'))
             fs.mkdirSync(dOver, { recursive: true })
             fs.mkdirSync(dUnder, { recursive: true })
             let tOver = (Date.now() - 21600000 - 3000) / 1000
@@ -812,6 +978,166 @@ describe('utils', function() {
             assert.strict.equal(cleanWorkDir(d), 1)
             assert.strict.equal(fs.existsSync(dOver), false)
             assert.strict.equal(fs.existsSync(dUnder), true)
+        })
+
+        //R-LIM-6: 刪錯無法復原, 故名稱須全文相符; 相近之名稱不論檔案或資料夾、放了多久皆保留
+        for (let kind of ['file', 'folder']) {
+            it(`名稱相近而非本套件所寫出者皆保留: ${kind === 'file' ? '檔案' : '資料夾'}`, function() {
+                let d = path.resolve(fdTmp, `work_near_${kind}`)
+                fs.mkdirSync(d, { recursive: true })
+                let names = [
+                    'tmpl.docx',
+                    'tmpl-x.docx',
+                    'tmpl_company.docx',
+                    'tmpl_dir',
+                    'jobs_old',
+                    'xjob_a',
+                    'JOB_OLD',
+                    'job_short',
+                    `job_${'a'.repeat(15)}`, //少一字
+                    `job_${'a'.repeat(17)}`, //多一字
+                    `job_${'b'.repeat(16)}.txt`,
+                    `xjob_${'c'.repeat(16)}`,
+                    `JOB_${'d'.repeat(16)}`,
+                    `job_${'e'.repeat(8)}_${'e'.repeat(7)}`, //含底線而共16字
+                    'tmpl_123.aaaaaaa.docx', //少一字
+                    'tmpl_123.aaaaaaaaa.docx', //多一字
+                    'tmpl_123.bbbbbbbb.docx.bak',
+                    'tmpl_123.bbbbbbbb.doc',
+                    'tmpl_123.bbbbbbbb_docx',
+                    'tmpl_123-bbbbbbbb.docx',
+                    'tmpl_123.cccccccc.DOCX',
+                    'TMPL_123.dddddddd.docx',
+                    'tmpl_abc.bbbbbbbb.docx',
+                    'tmpl_.bbbbbbbb.docx',
+                    'xtmpl_123.bbbbbbbb.docx',
+                    'job_170000000000_ab12cd', //時戳少一位
+                    'job_17000000000000_ab12cd', //時戳多一位
+                    'job_1700000000000_ab12cde', //尾碼多一字
+                    'job_1700000000000_',
+                    'job_1700000000000_AB12CE',
+                    'xjob_1700000000000_ab12cd',
+                    'tmpl_170000000000_ab12cd.docx', //時戳少一位
+                    'tmpl_17000000000000_ab12cd.docx', //時戳多一位
+                    'tmpl_1700000000000_.docx',
+                    'tmpl_1700000000000_ab12cd',
+                    'tmpl_1700000000000_ab12cde.docx',
+                    'tmpl_1700000000000_AB12CE.docx',
+                    'tmpl_1700000000000_ab12cd.docx.bak',
+                ]
+                for (let fn of names) {
+                    put(d, fn, kind)
+                }
+                assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 0)
+                assert.strict.deepEqual(fs.readdirSync(d).sort(), [...names].sort())
+                if (kind === 'folder') {
+                    assert.strict.deepEqual(names.filter((fn) => fs.readdirSync(path.resolve(d, fn)).length !== 1), [])
+                }
+            })
+        }
+
+        it('名稱相符而種類不符者保留; 種類亦相符者刪除, 含1.0.90(含)以前之命名', function() {
+            let d = path.resolve(fdTmp, 'work_kind')
+            fs.mkdirSync(d, { recursive: true })
+            let keep = [
+                ['job_aaaaaaaaaaaaaaaa', 'file'],
+                ['job_1700000000001_ab12cd', 'file'],
+                ['tmpl_123.aaaaaaaa.docx', 'folder'],
+                ['tmpl_1700000000001_ab12cd.docx', 'folder'],
+            ]
+            let gone = [
+                ['job_Zz09bbbbbbbbbbbb', 'folder'],
+                ['job_1700000000000_ab12cd', 'folder'],
+                ['job_1700000000000_z', 'folder'],
+                ['tmpl_1.Zz09bbbb.docx', 'file'],
+                ['tmpl_1700000000000_ab12cd.docx', 'file'],
+                ['tmpl_1700000000000_z.docx', 'file'],
+            ]
+            for (let [fn, kind] of [...keep, ...gone]) {
+                put(d, fn, kind)
+            }
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), gone.length)
+            assert.strict.deepEqual(fs.readdirSync(d).sort(), keep.map(([fn]) => fn).sort())
+        })
+
+        //產生與辨認互相釘住: 改了任一邊之命名而未改另一邊者, 服務自己之殘留即不再清除
+        it('產生作業夾名與暫存模板名者之產出皆可辨認, 逾時即刪除', function() {
+            let d = path.resolve(fdTmp, 'work_gen')
+            fs.mkdirSync(d, { recursive: true })
+            let n = 20
+            for (let i = 0; i < n; i++) {
+                let fnJob = U.genJobName()
+                let fpTmpl = U.genFpTmpl(d)
+                assert.strict.equal(path.dirname(fpTmpl), d)
+                assert.strict.equal(U.kindOfWorkName(fnJob), 'job', fnJob)
+                assert.strict.equal(U.kindOfWorkName(path.basename(fpTmpl)), 'tmpl', fpTmpl)
+                put(d, fnJob, 'folder')
+                put(d, path.basename(fpTmpl), 'file')
+            }
+            assert.strict.equal(fs.readdirSync(d).length, 2 * n)
+            assert.strict.equal(U.kindOfWorkName('output.docx'), '')
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 2 * n)
+            assert.strict.deepEqual(fs.readdirSync(d), [])
+        })
+
+        it('工作資料夾本身為連結: 兩類逾時者皆刪除, 未逾時與其他名稱者保留, 連結不變', function() {
+            let dReal = path.resolve(fdTmp, 'work_junction_real')
+            let d = path.resolve(fdTmp, 'work_junction')
+            fs.mkdirSync(path.resolve(dReal, job('new')), { recursive: true })
+            fs.symlinkSync(dReal, d, 'junction')
+            put(d, job('old'), 'folder')
+            put(d, tmpl('old'), 'file')
+            put(d, 'tmpl_company.docx', 'file')
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 2)
+            assert.strict.deepEqual(fs.readdirSync(dReal).sort(), [job('new'), 'tmpl_company.docx'])
+            assert.strict.equal(fs.lstatSync(d).isSymbolicLink(), true)
+        })
+
+        it('逾時之作業夾內另有連結: 整夾刪除, 連結之目標不變', function() {
+            let d = path.resolve(fdTmp, 'work_inner')
+            let dTarget = path.resolve(fdTmp, 'work_inner_target')
+            fs.mkdirSync(d, { recursive: true })
+            fs.mkdirSync(dTarget, { recursive: true })
+            fs.writeFileSync(path.resolve(dTarget, 'keep.txt'), 'keep')
+            put(d, job('inner'), 'folder')
+            fs.symlinkSync(dTarget, path.resolve(d, job('inner'), 'link'), 'junction')
+            age(path.resolve(d, job('inner')))
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
+            assert.strict.deepEqual(fs.readdirSync(d), [])
+            assert.strict.equal(fs.readFileSync(path.resolve(dTarget, 'keep.txt'), 'utf8'), 'keep')
+        })
+
+        //R-LIM-6: 一項被占用時不可拋錯(服務會不能啟動), 也不可停在該項(其後各項會不清理)
+        it('個別項目暫時刪不掉者略過: 不拋錯, 其後之項目照刪且只計已刪者; 可刪後再呼叫即刪除', function() {
+            let d = path.resolve(fdTmp, 'work_busy')
+            let fnBusy = job('a')
+            let fnNext = job('b')
+            fs.mkdirSync(d, { recursive: true })
+            put(d, fnBusy, 'folder')
+            put(d, fnNext, 'folder')
+            assert.strict.deepEqual(fs.readdirSync(d), [fnBusy, fnNext]) //前提: 刪不掉者先處理
+            let rmOri = fs.rmSync
+            for (let code of ['EBUSY', 'EPERM']) { //被占用之資料夾, 執行中之檔案
+                put(d, fnNext, 'folder')
+                let nBusy = 0
+                let n = null
+                fs.rmSync = (fp, ...a) => {
+                    if (path.resolve(fp) === path.resolve(d, fnBusy)) {
+                        nBusy++
+                        throw Object.assign(new Error(`${code}: can not remove`), { code })
+                    }
+                    return rmOri(fp, ...a)
+                }
+                try {
+                    n = cleanWorkDir(d, { msAge: 3600 * 1000 })
+                }
+                finally {
+                    fs.rmSync = rmOri
+                }
+                assert.strict.deepEqual({ code, n, nBusy, left: fs.readdirSync(d) }, { code, n: 1, nBusy: 1, left: [fnBusy] })
+            }
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
+            assert.strict.deepEqual(fs.readdirSync(d), [])
         })
 
     })
@@ -855,6 +1181,64 @@ describe('utils', function() {
 
         it('非字串轉為文字', function() {
             assert.strict.equal(transErrAsset(new Error('e1')), 'e1')
+            assert.strict.equal(transErrAsset(new Error('e1'), 'C:/x/w/job_abc'), 'e1')
+        })
+
+        //V20: 給了dirJob者只列相對於作業夾之名, 不帶出其上層之資料夾名
+        describe('給dirJob', function() {
+
+            let dirNested = 'C:\\x\\job_app\\w\\job_abc' //上層另含job_段
+            let dirPlain = 'C:\\x\\w\\job_abc'
+            let lost = (...fps) => `Failed to convert md to html: ${fps.length} image file(s) do not exist:\n${fps.join('\n')}`
+            let link = (...srcs) => `Failed to convert html to docx: code[1]:\n${srcs.map((v) => `unresolved linked picture: ${v}`).join('\n')}`
+            let hint = (rp) => `Failed to convert md to html: the referenced file (${rp}) does not exist, please make sure it is included in assets`
+
+            it('缺圖: 作業夾上層另含job_段者只留相對名', function() {
+                assert.strict.equal(transErrAsset(lost(`${dirNested}\\pics\\a.png`), dirNested), hint('pics/a.png'))
+                assert.strict.equal(transErrAsset(lost('C:/x/job_app/w/job_abc/pics/a.png'), dirNested), hint('pics/a.png')) //兩邊之斜線寫法可不同
+            })
+
+            it('缺圖: 資產位於作業夾下之job_1者保留該段', function() {
+                assert.strict.equal(transErrAsset(lost(`${dirPlain}\\job_1\\a.png`), dirPlain), hint('job_1/a.png'))
+            })
+
+            it('缺圖: 路徑不在作業夾內而含job_段者原樣回傳', function() {
+                for (let fp of ['D:\\o\\job_9\\a.png', `${dirPlain}2\\a.png`]) { //後者之名稱只有開頭相同
+                    assert.strict.equal(transErrAsset(lost(fp), dirPlain), lost(fp))
+                }
+                let msg = lost(`${dirPlain}\\a.png`, 'D:\\o\\job_9\\a.png') //任一不在其內即原樣
+                assert.strict.equal(transErrAsset(msg, dirPlain), msg)
+            })
+
+            it('缺圖: 路徑不在作業夾內且不含job_段者原樣回傳', function() {
+                assert.strict.equal(transErrAsset(lost('D:\\o\\b.png'), dirPlain), lost('D:\\o\\b.png'))
+            })
+
+            it('Word解析不到之圖: 作業夾上層另含job_段者只留相對名', function() {
+                assert.strict.equal(transErrAsset(link(`${dirNested}\\pics\\a.png`), dirNested), link('pics/a.png'))
+            })
+
+            it('Word解析不到之圖: 磁碟代號大小寫不同者仍視為作業夾內', function() {
+                assert.strict.equal(transErrAsset(link(`c${dirNested.slice(1)}\\pics\\a.png`), dirNested), link('pics/a.png'))
+            })
+
+            it('Word解析不到之圖: job_1下之資產保留該段; 作業夾外含job_段者移除至該段; 其他路徑與網址原樣', function() {
+                let cases = [
+                    [`${dirPlain}\\job_1\\a.png`, 'job_1/a.png'],
+                    ['D:\\o\\job_9\\a.png', 'a.png'],
+                    ['D:\\other\\b.png', 'D:\\other\\b.png'],
+                    ['http://h.test/job_9/x.png', 'http://h.test/job_9/x.png'],
+                ]
+                for (let [src, exp] of cases) {
+                    assert.strict.equal(transErrAsset(link(src), dirPlain), link(exp), src)
+                }
+            })
+
+            it('Word解析不到之圖: 多行並存者逐行各自處理', function() {
+                let msg = link(`${dirNested}\\pics\\a.png`, 'D:\\o\\job_9\\a.png', 'D:\\other\\b.png')
+                assert.strict.equal(transErrAsset(msg, dirNested), link('pics/a.png', 'a.png', 'D:\\other\\b.png'))
+            })
+
         })
 
     })
@@ -895,6 +1279,10 @@ describe('utils', function() {
             let o = { maxLevels: 2, labels: { fig: 'Figure' }, timeoutMs: 1 }
             assert.strict.deepEqual(normTocReq(o), { maxLevels: 2, labels: { fig: 'Figure' } })
             assert.strict.deepEqual(o, { maxLevels: 2, labels: { fig: 'Figure' }, timeoutMs: 1 })
+        })
+
+        it('設定物件之queueTimeoutMs一併移除(等候時限由服務端決定)', function() {
+            assert.strict.deepEqual(normTocReq({ maxLevels: 2, timeoutMs: 1, queueTimeoutMs: 1 }), { maxLevels: 2 })
         })
 
         it('其餘值回傳false', function() {
