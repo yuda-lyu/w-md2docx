@@ -3,6 +3,8 @@ import assert from 'assert'
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'
 import { normTocOpt, prepDocxToc, checkDocxToc } from '../src/docxToc.mjs'
 import { parts, buildDocx, getSectFinal, readPart, listParas, checkXml, simulateWordToc } from './tools/docxFixture.mjs'
+import { rndOf, rndBody } from './tools/docxRandom.mjs'
+import { parseXml, childOf, dropSets, textIn } from './tools/xmlTree.mjs'
 
 
 let { run, para, heading, body, pic, capFig, capTab, blank, table, cover } = parts
@@ -45,6 +47,7 @@ let prep = (bodyXml, opt, fixtureOpt) => {
 }
 let byText = (ps, t) => ps.find((p) => p.text === t)
 let styleOf = (sty, name) => (sty.match(new RegExp(`<w:style\\b[^>]*>(?:(?!</w:style>)[\\s\\S])*?<w:name w:val="${escRe(name)}"/>[\\s\\S]*?</w:style>`)) || [''])[0]
+let childNames = (sty) => parseXml(sty).children.filter((c) => c.name === 'w:style').map((c) => (childOf(c, 'w:name') || { attrs: {} }).attrs['w:val'])
 let titlesOf = (ps) => ps.filter((p) => ['目錄', '圖目錄', '表目錄'].includes(p.text))
 
 
@@ -246,6 +249,25 @@ describe('docxToc', function() {
             assert.strict.equal(s1.includes('<w:b/>'), true)
         })
 
+        it('列入目錄之標題含各種文字段: 直接粗體移除, 原非粗體者明確設為不粗體, 其餘格式與段落屬性原樣保留', function() {
+            let off = '<w:b w:val="0"/><w:bCs w:val="0"/>'
+            let seg = (rPr, t) => `<w:r>${rPr}<w:t>${t}</w:t></w:r>`
+            //[改前, 改後]
+            let segs = [
+                [seg('<w:rPr><w:b/><w:bCs/><w:sz w:val="28"/></w:rPr>', '甲'), seg('<w:rPr><w:sz w:val="28"/></w:rPr>', '甲')],
+                [seg('<w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i/></w:rPr>', '乙'), seg('<w:rPr><w:i/></w:rPr>', '乙')],
+                [seg('<w:rPr><w:b w:val="0"/><w:i/></w:rPr>', '丙'), seg('<w:rPr><w:b w:val="0"/><w:i/></w:rPr>', '丙')],
+                [seg('<w:rPr><w:rStyle w:val="a1"/><w:rFonts w:ascii="Arial"/><w:i/></w:rPr>', '丁'), seg(`<w:rPr><w:rStyle w:val="a1"/><w:rFonts w:ascii="Arial"/>${off}<w:i/></w:rPr>`, '丁')],
+                [seg('<w:rPr><w:rStyle w:val="a1"/><w:i/></w:rPr>', '戊'), seg(`<w:rPr><w:rStyle w:val="a1"/>${off}<w:i/></w:rPr>`, '戊')],
+                [seg('<w:rPr><w:i/></w:rPr>', '己'), seg(`<w:rPr>${off}<w:i/></w:rPr>`, '己')],
+                [seg('', '庚'), seg(`<w:rPr>${off}</w:rPr>`, '庚')],
+                ['<w:r><w:rPr><w:b/></w:rPr><w:tab/></w:r>', '<w:r><w:rPr><w:b/></w:rPr><w:tab/></w:r>'],
+            ]
+            let r = prep(cover() + bodyStd.replace(run('1.1 背景', { b: true, sz: 28 }), segs.map((v) => v[0]).join('')))
+            let p = byText(r.ps, '甲乙丙丁戊己庚')
+            assert.strict.equal(p.xml, `<w:p><w:pPr><w:pStyle w:val="WMdTocHead2"/><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="1"/></w:pPr>${segs.map((v) => v[1]).join('')}</w:p>`)
+        })
+
         it('圖片段落設與下段(圖名)同頁; 表名維持與表格同頁', function() {
             for (let t of ['圖1 系統架構', '圖2 流程']) {
                 let i = rStd.ps.findIndex((p) => p.text === t)
@@ -328,6 +350,53 @@ describe('docxToc', function() {
             assert.strict.equal(r.sects.length, 3)
         })
 
+        it('插入之內容逐字: 三目錄區塊、各節之分節設定、書籤與新建之樣式', function() {
+            //模板只有預設段落樣式, 故所用樣式皆為新建; 版心寬為 12000-1200-1100
+            let hf = '<w:headerReference w:type="default" r:id="rId90"/><w:footerReference w:type="default" r:id="rId91"/>'
+            let page = '<w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1000" w:right="1100" w:bottom="1000" w:left="1200" w:header="500" w:footer="500" w:gutter="0"/>'
+            let grid = '<w:cols w:space="425"/><w:docGrid w:type="lines" w:linePitch="360"/>'
+            let sty0 = '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="a0"><w:name w:val="Normal"/></w:style>'
+            let h1 = para('<w:r><w:rPr><w:rFonts w:ascii="Georgia"/></w:rPr><w:t>第一章</w:t></w:r>', '<w:outlineLvl w:val="0"/>')
+            let z = unzipSync(buildDocx(para(run('封面')) + heading('摘要', 0) + h1 + heading('1.1 節', 1) + heading('1.1.1 小節', 2) + capFig('圖1 架構') + capTab('表1 參數') + body('文'), { sect: `<w:sectPr>${hf}${page}${grid}</w:sectPr>` }))
+            z['word/styles.xml'] = strToU8(`${sty0}</w:styles>`)
+            let r = prepDocxToc(zipSync(z), { titles: { fig: '圖 & 錄' } })
+            let doc = readPart(r.u8, 'word/document.xml')
+
+            //封面節: 分節設定在封面最後一段, 沒有頁首頁尾與頁碼
+            assert.strict.equal(doc.includes(para(run('封面'), `<w:sectPr>${page}${grid}</w:sectPr>`)), true)
+            //三目錄區塊: 自前置章節之後, 至正文第 1 個標題之前
+            let title = (t) => `<w:p><w:pPr><w:pStyle w:val="WMdTocTitle"/><w:pageBreakBefore/><w:spacing w:after="240"/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`
+            let field = (s) => `<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC ${s} \\b _WMdTocBody </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Update field to build the table</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`
+            let expect = [
+                title('目錄'), field('\\o &quot;1-3&quot; \\h \\z \\u'),
+                title('圖 &amp; 錄'), field('\\h \\z \\c &quot;圖&quot;'),
+                title('表目錄'), field('\\h \\z \\c &quot;表&quot;'),
+                `<w:p><w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr><w:sectPr>${hf}${page}<w:pgNumType w:fmt="upperRoman" w:start="1"/>${grid}</w:sectPr></w:pPr></w:p>`,
+                '<w:bookmarkStart w:id="0" w:name="_WMdTocBody"/>',
+            ].join('')
+            let i0 = doc.indexOf('<w:p>', doc.indexOf('摘要'))
+            let i1 = doc.indexOf('<w:p><w:pPr><w:pStyle w:val="WMdTocHead1"/>')
+            assert.strict.equal(doc.slice(i0, i1), expect)
+            //正文節
+            assert.strict.equal(doc.slice(doc.lastIndexOf('<w:bookmarkEnd')), `<w:bookmarkEnd w:id="0"/><w:sectPr>${page}<w:pgNumType w:start="1"/>${grid}</w:sectPr></w:body></w:document>`)
+
+            //樣式: 標題承接樣式(依層)、目錄標題、目錄項目(定位點為版心寬減 10; 第 1 層粗體而 1.5 倍行距, 其下每層縮排 2 字)
+            let based = '<w:basedOn w:val="a0"/>'
+            let next = '<w:next w:val="a0"/>'
+            let head = (n, name) => `<w:style w:type="paragraph" w:customStyle="1" w:styleId="WMdTocHead${n}"><w:name w:val="${name}"/>${based}${next}<w:qFormat/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>`
+            let item = (id, name, ui, pPr, b = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${based}${next}<w:uiPriority w:val="${ui}"/><w:unhideWhenUsed/><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9690"/></w:tabs>${pPr}</w:pPr><w:rPr><w:rFonts w:ascii="Georgia"/>${b}<w:noProof/><w:kern w:val="0"/></w:rPr></w:style>`
+            assert.strict.equal(readPart(r.u8, 'word/styles.xml'), [
+                sty0,
+                head(1, '章標題'), head(2, '節標題'), head(3, '小節標題'),
+                `<w:style w:type="paragraph" w:customStyle="1" w:styleId="WMdTocTitle"><w:name w:val="報告目錄標題"/>${based}<w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>`,
+                item('WMdToc1', 'toc 1', 39, '<w:spacing w:before="120" w:line="360" w:lineRule="auto"/><w:ind w:left="0" w:right="480"/>', '<w:b/><w:bCs/>'),
+                item('WMdToc2', 'toc 2', 39, '<w:ind w:left="960" w:right="480" w:hanging="480"/>'),
+                item('WMdToc3', 'toc 3', 39, '<w:ind w:left="1440" w:right="480" w:hanging="480"/>'),
+                item('WMdTocFigs', 'table of figures', 99, '<w:ind w:left="720" w:right="480" w:hanging="720"/>'),
+                '</w:styles>',
+            ].join(''))
+        })
+
         it('pageNumbers:false: 不動分節與頁尾(原有2節亦可), 有封面時三目錄標題皆段前分頁, 無封面時第1個不加, 第1個標題保留分頁符號', function() {
             let r = prep(cover() + bodyStd, { pageNumbers: false })
             assert.strict.deepEqual(r.sects, [getSectFinal()])
@@ -353,11 +422,136 @@ describe('docxToc', function() {
             assert.strict.deepEqual(r.info.expect.fig, ['圖1 系統架構', '圖2 流程'])
         })
 
+        it('編號欄位之各文字段沿用原文字段之格式, 除欄位外不增加任何內容; 編號後之文字沿用其自身文字段之格式', function() {
+            let rA = '<w:rPr><w:sz w:val="21"/></w:rPr>'
+            let rB = '<w:rPr><w:i/></w:rPr>'
+            let seg = (rPr, inner) => `<w:r>${rPr}${inner}</w:r>`
+            let txt = (s) => `<w:t${s.startsWith(' ') ? ' xml:space="preserve"' : ''}>${s}</w:t>`
+            let field = (rPr, n) => ['<w:fldChar w:fldCharType="begin"/>', '<w:instrText xml:space="preserve"> SEQ 圖 \\* ARABIC </w:instrText>', '<w:fldChar w:fldCharType="separate"/>', txt(n), '<w:fldChar w:fldCharType="end"/>'].map((v) => seg(rPr, v)).join('')
+            //[其前之圖名數, 改前, 改後]
+            let cases = [
+                [0, seg(rA, txt('圖1 架構')), seg(rA, txt('圖')) + field(rA, '1') + seg(rA, txt(' 架構'))],
+                [9, seg(rA, txt('圖1')) + seg(rB, txt('0 架構')), seg(rA, txt('圖')) + field(rA, '10') + seg(rB, txt(' 架構'))], //編號跨兩文字段
+                [0, seg('', txt('圖1 架構')), seg('', txt('圖')) + field('', '1') + seg('', txt(' 架構'))], //沒有格式者不多出格式
+                [0, seg(rA, txt('圖')) + seg(rB, txt('1')) + seg(rA, txt(' 架構')), seg(rA, txt('圖')) + field(rB, '1') + seg(rA, txt(' 架構'))], //編號自成一文字段
+            ]
+            for (let [n, src, out] of cases) {
+                let r = prep(cover() + heading('第一章', 0) + Array.from({ length: n }, (_, i) => capFig(`圖${i + 1} 圖`)).join('') + para(src, '<w:jc w:val="center"/>'))
+                assert.strict.equal(r.ps[r.ps.length - 1].xml, `<w:p><w:pPr><w:keepLines/><w:jc w:val="center"/></w:pPr>${out}</w:p>`)
+            }
+        })
+
         it('段首為標籤與編號但其後非空白者(如「圖1：名稱」)不視為圖名, 以warns提示筆數與前3例', function() {
             let r = prep(cover() + bodyStd.replace('圖1 系統架構', '圖1：系統架構').replace('圖2 流程', '圖2：流程'))
             assert.strict.deepEqual(r.info.lists, ['toc', 'tab'])
             assert.strict.equal(r.instr.some((v) => v.startsWith('SEQ 圖')), false)
-            assert.strict.deepEqual(r.info.warns, ['2 paragraph(s) start with a figure or table label and a number that is not followed by a space, so they are not treated as captions: 圖1：系統架構; 圖2：流程'])
+            assert.strict.deepEqual(r.info.warns, ['2 paragraph(s) start with a figure or table label and a number that is not followed by a space or has full-width digits, so they are not treated as captions: 圖1：系統架構; 圖2：流程'])
+        })
+
+        it('編號有前導零者: SEQ欄位帶同位數之數字格式, 更新後之顯示與原文相同; 無前導零者維持原格式', function() {
+            let r = prep(cover() + bodyStd.replace('圖1 系統架構', '圖01 系統架構').replace('圖2 流程', '圖02 流程').replace('表1 參數一覽', '表001 參數一覽').replace('表2 結果', '表2 結果'))
+            assert.strict.deepEqual(r.instr.filter((v) => v.startsWith('SEQ')), ['SEQ 圖 \\# "00"', 'SEQ 表 \\# "000"', 'SEQ 圖 \\# "00"', 'SEQ 表 \\* ARABIC'])
+            assert.strict.deepEqual(r.info.expect.fig, ['圖01 系統架構', '圖02 流程'])
+            assert.strict.equal(byText(r.ps, '圖01 系統架構').nSeq, 1)
+            assert.strict.deepEqual(checkXml(r.doc), [])
+            //圖09之後為圖10: 位數相同而無前導零者不需格式
+            let r2 = prep(cover() + heading('第一章', 0) + Array.from({ length: 10 }, (_, i) => capFig(`圖${String(i + 1).padStart(2, '0')} 圖`)).join(''))
+            assert.strict.deepEqual(r2.instr.filter((v) => v.startsWith('SEQ')).slice(8), ['SEQ 圖 \\# "00"', 'SEQ 圖 \\* ARABIC'])
+        })
+
+        it('編號為全形數字者不視為圖名表名, 以warns提示', function() {
+            let r = prep(cover() + bodyStd.replace('圖1 系統架構', '圖１ 系統架構').replace('圖2 流程', '圖２ 流程'))
+            assert.strict.deepEqual(r.info.lists, ['toc', 'tab'])
+            assert.strict.deepEqual(r.info.warns, ['2 paragraph(s) start with a figure or table label and a number that is not followed by a space or has full-width digits, so they are not treated as captions: 圖１ 系統架構; 圖２ 流程'])
+        })
+
+        //正文之前(封面)有圖名或表名者, Word 更新未限定範圍之目錄時會一併收入而與預期清單不符
+        it('封面有圖名或表名而無前置章節: 三目錄皆以書籤限定正文, 封面者照樣編號但不列入', function() {
+            let bmStd = ['TOC \\o "1-3" \\h \\z \\u \\b _WMdTocBody', 'TOC \\h \\z \\c "圖" \\b _WMdTocBody', 'TOC \\h \\z \\c "表" \\b _WMdTocBody']
+            let bTab = bodyStd.replace('表1 參數一覽', '表2 參數一覽').replace('表2 結果', '表3 結果')
+            let bFig = bodyStd.replace('圖1 系統架構', '圖2 系統架構').replace('圖2 流程', '圖3 流程')
+            for (let [x, expFig, expTab] of [
+                [cover() + capTab('表1 版次') + table() + bTab, ['圖1 系統架構', '圖2 流程'], ['表2 參數一覽', '表3 結果']],
+                [cover() + pic() + capFig('圖1 標誌') + bFig, ['圖2 系統架構', '圖3 流程'], ['表1 參數一覽', '表2 結果']],
+            ]) {
+                let r = prep(x)
+                assert.strict.deepEqual(r.info.front, [])
+                assert.strict.equal(r.info.bookmark, '_WMdTocBody')
+                assert.strict.deepEqual(r.tocs, bmStd)
+                assert.strict.deepEqual([r.info.expect.fig, r.info.expect.tab], [expFig, expTab])
+                let iStart = r.doc.indexOf('<w:bookmarkStart w:id="0" w:name="_WMdTocBody"/>')
+                assert.strict.equal(iStart > r.doc.lastIndexOf('Update field to build the table') && iStart < r.doc.indexOf('第一章 緒論'), true)
+                assert.strict.equal(iStart > r.doc.indexOf(expTab[0] === '表2 參數一覽' ? ' 版次' : ' 標誌'), true)
+                assert.strict.equal(r.doc.split('<w:bookmarkEnd w:id="0"/>').length, 2)
+                assert.strict.equal(checkDocxToc(simulateWordToc(r.u8, r.info), r.info).ok, true)
+            }
+        })
+
+        it('樣式名稱含$者照原樣寫入樣式表(titleStyle、headStyles)', function() {
+            let names = ['A$&B', 'A$$B', 'A$`B', 'A$\'B', '$1']
+            for (let name of names) {
+                let r = prep(cover() + bodyStd, { titleStyle: name, headStyles: [`${name} h1`, `${name} h2`, `${name} h3`] })
+                let got = childNames(r.sty)
+                for (let v of [name, `${name} h1`, `${name} h2`, `${name} h3`]) {
+                    assert.strict.equal(got.filter((g) => g === v).length, 1, v)
+                }
+                assert.strict.deepEqual(checkXml(r.sty), [], name)
+            }
+        })
+
+        it('模板之頁碼格式非阿拉伯數字者: 正文節改為阿拉伯數字自1起, 目錄節為大寫羅馬數字; pageNumbers為false者不動', function() {
+            let sect = getSectFinal().replace(/<w:pgNumType\b[^>]*\/>/, '')
+            for (let v of ['<w:pgNumType w:fmt="lowerRoman"/>', '<w:pgNumType w:fmt="lowerRoman" w:start="5"/>', '<w:pgNumType w:start="5" w:fmt="upperLetter"/>', '<w:pgNumType w:start="5"/>', '<w:pgNumType w:fmt="lowerRoman" w:chapStyle="1"/>', '']) {
+                let sectX = sect.replace(/<w:pgMar\b[^>]*\/>/, (x) => x + v)
+                let r = prep(cover() + bodyStd, {}, { sect: sectX })
+                assert.strict.deepEqual(r.sects.map((x) => (x.match(/<w:pgNumType\b[^>]*>/g) || []).join('')), ['', '<w:pgNumType w:fmt="upperRoman" w:start="1"/>', '<w:pgNumType w:start="1"/>'], v)
+                assert.strict.equal(checkDocxToc(simulateWordToc(r.u8, r.info), r.info).ok, true, v)
+                assert.strict.deepEqual(prep(cover() + bodyStd, { pageNumbers: false }, { sect: sectX }).sects, [sectX], v)
+            }
+        })
+
+        it('封面最後一段為自閉合之空段落(<w:p/>、帶屬性者、只含自閉合w:pPr者): 封面節之分節設定寫入該段落之w:pPr', function() {
+            for (let x of ['<w:p/>', '<w:p w:rsidR="00A1B2C3"/>', '<w:p><w:pPr/></w:p>', '<w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p>']) {
+                let r = prep(cover() + x + bodyStd)
+                let ps = childOf(parseXml(r.doc), 'w:body').children
+                assert.strict.deepEqual(ps[2].children.map((c) => c.name), ['w:pPr'], x)
+                assert.strict.equal(ps[2].children[0].children.at(-1).name, 'w:sectPr', x)
+                assert.strict.equal(r.sects.length, 3, x)
+            }
+        })
+
+        //與元素樹比對: 插入之目錄以外, 各段落之文字與次序不變, 標題圖名表名以外者只多了應加之設定
+        it('隨機段落組合: 輸出可解析, 原有內容之次序與文字不變, 標題與圖名表名以外者只多了應加之設定', function() {
+            let nBm = 0
+            for (let seed = 1; seed <= 200; seed++) {
+                let bodyXml = rndBody(rndOf(seed), { heading: true })
+                let r = prep(bodyXml)
+                assert.strict.equal(r.info.skip, '', `seed ${seed}`)
+                assert.strict.deepEqual(checkXml(r.doc), [], `seed ${seed}`)
+                let ps0 = childOf(parseXml(readPart(r.u8In, 'word/document.xml')), 'w:body').children
+                let ps1 = childOf(parseXml(r.doc), 'w:body').children
+                nBm += r.info.bookmark ? 1 : 0
+                let tags = ['w:keepNext', 'w:keepLines', 'w:sectPr']
+                let pure = (p) => JSON.stringify(dropSets({ name: 'x', attrs: {}, children: [p] }, tags))
+                let i1 = 0
+                for (let p of ps0) {
+                    if (p.name === 'w:sectPr') {
+                        continue
+                    }
+                    let t = textIn(p)
+                    let isEdit = p.name === 'w:p' && (/^[圖表]\d+ /.test(t) || JSON.stringify(p).includes('w:outlineLvl'))
+                    let same = (q) => (isEdit ? q.name === p.name && textIn(q) === t : pure(q) === pure(p))
+                    while (i1 < ps1.length && !same(ps1[i1])) {
+                        i1++
+                    }
+                    assert.strict.equal(i1 < ps1.length, true, `seed ${seed}: ${JSON.stringify(p).slice(0, 300)}`)
+                    i1++
+                }
+                //新增者: 各目錄之標題與欄位、目錄節之結束段落、書籤之起訖; 封面最後不是段落者另加封面節之結束段落
+                let nAdd = ps1.length - ps0.length - (r.info.lists.length * 2 + 1 + (r.info.bookmark ? 2 : 0))
+                assert.strict.equal(nAdd === 0 || (nAdd === 1 && r.info.cover), true, `seed ${seed}: ${nAdd}`)
+            }
+            assert.strict.equal(nBm > 10, true, String(nBm))
         })
 
         it('英文報告: labels與titles改英文', function() {

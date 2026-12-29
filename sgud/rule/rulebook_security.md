@@ -19,9 +19,13 @@
   - `cvMdTo`:`mdBase64` `rd.strict`(`isb64`)、`dirWork` 同服務端、`out` `rd.enum`(`html`、`docx`、`both`,無效取 `docx`);固定清單之選項一律用 `rd.enum`,不自寫比對與說明文字;作業夾之名稱由 `utils.mjs` 之 `genJobName` 產生(R-LIM-6).
   - 請求之 base64(`mdBase64`、`templateBase64`／`template.base64`、`assets[i].base64`)以 `isb64` 判定,無效為 400;`templateBase64`／`template.base64`、`assets[i].base64` 可帶 `data:…;base64,` 前綴(先去前綴再判),`mdBase64` 不可(經 `cvMdTo` 嚴格判定,帶前綴即 400);`assets` 先全部檢查(路徑經 `isPathInside`)再寫檔.
   - `src/utils.mjs`:`retryBusy` 之 `tries` `rd.int`(`{ min: 1 }`)／`delayMs` `rd.num`(`{ gt: 0, max: 2147483647 }`)(`pmRetry`,只重試 EBUSY、EPERM、EACCES)、`cleanWorkDir` 之 `msAge` `rd.strictNum`(決定刪除時機);`docxToc.mjs` 之 `maxLevels` `rd.int`(`{ min: 1 }`)後仍以 9 截斷(安全整數範圍內大於 9 者皆為 9,維持既有行為);`addDocxToc.mjs` 之 `timeoutMs` 經 `readTimeoutMs`(`rd.int`,`{ use: 'timer', min: 1 }`);`cvMdTo`、`cvMdToDocx`、`addDocxToc`、`runExclusive` 之 `queueTimeoutMs` 一律經 `readQueueTimeoutMs(rd)`(同規格,無效或未給為 `null` 即不限等候,R-LIM-4).`tries`、`maxLevels` 不用 `use: 'count'`:其上限 4294967295 會使更大之正整數改採預設,與修前(`ispint`)不同.
+  - 設定物件之快照(2026-12-30,md1813):使用端所給、會被展開或轉交之設定物件(`optMd2html`、`optHtml2docx`、`toc`、`keepCaption`)一律先經 `src/utils.mjs` 之 `snapOpt` 取快照,各鍵只讀一次,讀取拋錯與值為 `undefined` 者視為未給,不以 `{ ...opt }` 直接展開(任一鍵讀取拋錯即整個失敗,且原錯誤會原樣傳出).盤點:Grep `snapOpt\(` `src/`;Grep `\{ \.\.\.` `src/`,展開之對象須為快照或本套件自建之物件.測試:`unit-utils`〈snapOpt〉、`unit-cvMdToDocxOut`〈…讀取拋錯之鍵視為未給…〉、`unit-cvMdTo`、`api-rmApiClient`.
+  - `imgFdLimit` 以 wsemi `chkPath`(`{ nonBlank: true }`)檢查字串,全空白與含 NUL 者於入口即拒(R-SEC-5).
+  - 請求之 `templateName`(2026-12-30,md1813):給了者須恰為 `listTemplates` 清單內之名稱(大小寫相同,不去空白),否則 400 固定訊息;`undefined`、`null`、`''` 才取 `templateDef`;同時夾帶模板者亦檢查.why:改用預設者會產出版面不同之 docx 而不提示.
   - (md1080)`cvMdToDocx`:`fpOutHtml` `rd.strict`(`''` 或 `chkPath` nonBlank)、`imgFdLimit` `rd.strict`(R-SEC-5),`optMd2html`／`optHtml2docx`／`fpInTemp` 無效取預設,`keepCaption`／`toc` 以 `rd.read` 取值;全部於寫任何檔之前讀完.`docxToc.mjs` 之 `normTocOpt` 與 `docxKeep.mjs` 之 `labels` 以 `getOptReader` 讀自有屬性(無效取預設).`rmApiServer` 之 `keepWork`(無效取 false;請求端之 `keepWork`／`keepTmp` 一律忽略)、`logDetail`／`funLog`(R-SEC-6).
   - (md1080)`rmApiClient` 組出之服務網址帶帳密(`isHttpUrl` 通過而 `{ noAuth: true }` 不通過)即於讀 opt 時 reject `invalid <opt.url|opt.host|WMD2DOCX_HOST>: must not contain a username or password`,不連線、不重試.
 - 盤點:Grep `ispint|ispnum|isp0int|\bcint\(|\bcdbl\(` `src/`(應為 0);Grep `get\(opt,` `src/`(應為 0;`get(inp, …)` 為請求內容,非 opt).
+- 輸入檔(md、模板檔、圖檔、服務端之模板)為指向檔案之連結者照常讀取(`fsIsFile` 給 `{ followLink: true }`,2026-12-30 md1813);輸出位置為連結者見 R-OUT-1,`addDocxToc` 之 `fpDocx` 為連結者視為不存在.盤點:Grep `fsIsFile\(` `src/`,未給 `followLink` 者只能是本套件自己寫出之檔與 `fpDocx`.
 - 測試:`api-rmApiServer`〈opt之token、host、port、dirWork給了而無效即reject…〉〈token未給/null/空字串不啟用認證…〉〈mdBase64、templateBase64、assets[i].base64非base64時回400…〉〈請求之keepWork、keepTmp忽略…〉;`api-rmApiClient`〈服務位置、權杖、逾時與重試之opt(以fetch替身, 不連網)〉〈url、host、WMD2DOCX_HOST帶帳密即reject…〉〈fpOutDocx、fpOutHtml給了而非字串或不合路徑規則即reject…〉〈fpOutDocx、fpOutHtml未給、undefined、null、空字串…〉;`unit-cvMdTo`〈out: 非預期之值採預設docx…〉;`unit-cvMdTo`、`unit-cvMdToDocx`〈opt非一般物件、fpOutHtml給了而無效即reject…〉〈opt之鍵只讀自有屬性…〉、`unit-utils`(retryBusy、cleanWorkDir、resolveAssetPaths、writeAssets)、`unit-docxToc`(maxLevels、只讀自有屬性)、`unit-docxKeep`(只讀自有屬性)、`unit-addDocxToc`.
 
 ### R-SEC-3 錯誤不外洩、不回顯(2026-12-11,md1069)
@@ -54,7 +58,7 @@
 
 ### R-SEC-6 服務端診斷輸出預設只含固定詞彙(2026-12-12,md1080;2026-12-25 gm1531 改由關卡輸出)
 
-- 規則(依主控跨套件規格〈診斷輸出與遮罩〉D2):`rmApiServer` 之失敗紀錄一律由關卡輸出,標籤為 `[w-md2docx rmApiServer] request failed`,摘要為 `{ kind, reason, status, route, errType?, errCode? }`;5xx 一律恰記一則;4xx 只交給 `opt.funLog`,唯啟動後未經關卡而加入之路由被呼叫者(403,`kind` 為 `undeclared`)同 5xx 記一則.`src/rmApiServer.mjs` 不直接呼叫 `console.*`(JSDoc 範例除外),也不自建遮罩.
+- 規則(依主控跨套件規格〈診斷輸出與遮罩〉D2):`rmApiServer` 之失敗紀錄一律由關卡輸出,標籤為 `[w-md2docx rmApiServer] request failed`,摘要為 `{ kind, reason, reasonCode, status, route, errType?, errCode? }`(`reasonCode` 自 w-serv-gate 1.0.7 起,為固定代碼,給程式判斷用);5xx 一律恰記一則;4xx 只交給 `opt.funLog`,唯啟動後未經關卡而加入之路由被呼叫者(403,`kind` 為 `undeclared`)同 5xx 記一則.`src/rmApiServer.mjs` 不直接呼叫 `console.*`(JSDoc 範例除外),也不自建遮罩.
 - 不屬於任何請求之失敗只有每小時之清理(R-LIM-6):關卡只記請求,故另以 wsemi `getDiag`(關卡所用之同一函數)輸出,`funLog`、`logDetail` 與關卡共用同一個 `optDiag`,權杖同為秘密;標籤為 `[w-md2docx rmApiServer] cleanup failed`,摘要為 `{ kind: 'cleanFailed', errType?, errCode? }`,沒有 `reason`、`status`、`route`.
 - `kind` 由 `classifyFail` 決定:`busy`、`queueTimeout`、`refRefused`、`badInput`、`assetMissing`、`resultTooLarge`、`imagesTooLarge`,其餘依 `src/utils.mjs` 之 `stageOfFail` 對應如下;不是轉檔產生者為關卡自己之名稱(如 `unauthorized`、`badRequest`、`handlerError`).
 
@@ -66,10 +70,23 @@
 | `toc` | `tocFailed` |
 | `other` | `convertFailed` |
 
-- 原錯誤只在 `opt.logDetail === true`(以標籤加 `Error` 連同堆疊取代摘要)或給 `opt.funLog(label, safe, detail)` 時附.`cause` 一律為 `Error`(轉檔各階段以字串 reject 者包成 `Error`,原字串在 `message`),故 `detail` 為遮罩後之 `Error`,沒有原錯誤者為 `undefined`.
+- 原錯誤只在 `opt.logDetail === true`(第二引數改為 `{ kind, reason, reasonCode, status, route, err }`,`err` 為遮罩後之 `Error` 連同堆疊)或給 `opt.funLog(label, safe, detail)` 時附;啟動時之提示交予 `funLog` 之 `safe` 為 `{ reasonCode: 'noVerification' }`.`cause` 一律為 `Error`(轉檔各階段以字串 reject 者包成 `Error`,原字串在 `message`),故 `detail` 為遮罩後之 `Error`,沒有原錯誤者為 `undefined`.
 - 盤點:Grep `console\.|logFail` `src/rmApiServer.mjs`(JSDoc 之外應為 0);Grep `getDiag|diag\(` 同檔,為匯入 1 行、建立 1 行、清理之紀錄 1 行.
 - 站點全集(2026-12-25):`createServGate` 之 `tag` 與 `optDiag` 一處;`toFail` 之 `cause` 一處;每小時清理之回調一處.
 - 測試:`api-rmApiServerGate`〈失敗之紀錄〉(摘要、`logDetail`、`funLog`、權杖遮罩、4xx、未預期之拋錯、`errCode`);`api-rmApiServer`〈POST /api/convert與GET /api/selftest 轉檔器失敗…〉;`api-rmApiServerLimit`(`busy`、`queueTimeout`、`tocFailed`、`cleanFailed`);`unit-utils`〈stageOfFail〉(各前綴對應之階段名與前綴不全相符者為 other).
+
+### R-ASSET-1 請求之資產名稱須為 Windows 之其他程式開得了、刪得掉者(2026-12-30,md1813)
+
+- 規則:`assets[i].path` 之各層名稱以 wsemi `chkPath`(`{ winName: true, platform: 'win32' }`)檢查,保留裝置名與以點或空格結尾者回 400 固定訊息(只帶索引,不帶值);通過檢查而寫檔仍失敗者(如路徑過長、以檔案當資料夾)同為 400 固定訊息 `must be a path that can be written as a file`,不帶本機路徑.why:node 寫得出這類名稱而轉檔端讀不到,作業夾也刪不掉而留在磁碟.
+- 站點:`src/utils.mjs` 之 `checkAssetPath`(`resolveAssetPaths`、`writeAssets` 共用)與 `writeAssets` 之寫檔處.盤點:Grep `checkAssetPath\(|winName` `src/`.
+- 測試:`unit-utils`(resolveAssetPaths、writeAssets);`api-rmApiServer`(400、訊息不含路徑、作業夾已清除).
+
+### R-NET-1 用戶端之一次嘗試含讀完回應本體;非成功之回應一律 reject(2026-12-30,md1813)
+
+- 規則:①`cvMdTo` 與 `health` 皆經 `fetchText` 送出並讀完本體,讀取期間之斷線與連線階段者同樣重試,逾時者同樣以逾時回報;不得只重試 `fetch()`.②回應一律由 `parseReply` 判讀:HTTP 成功且本體為 `success: true` 之物件才算成功;失敗訊息依序取服務端之 `error`(經 `cleanServText`)、`HTTP <狀態碼>`,狀態為成功而內容不合者為固定文字,不得出現 `HTTP 200`.`health` 以 `Health check failed: …` 拒絕.③主機位址以 `net.isIPv6` 判定,IPv6 者加中括號(`toOrigin` 一處組網址,環境變數同);已帶者照用.
+- 重試不使服務端留下未取走之結果:服務端於同一請求內回覆,回覆前即刪除該次之作業夾,沒有另存待領之結果;已受理之轉檔仍會做完,重試者因此再轉一次.
+- 盤點:Grep `fetch\(|\.json\(\)|\.text\(\)` `src/rmApiClient.mjs`(只在 `fetchText`);Grep `http://\$\{` `src/`(只在 `toOrigin`).
+- 測試:`api-rmApiClient`(本體讀到一半斷線、本體逾時、內容不合、`health` 之非成功、IPv6).
 
 ### R-SEC-7 請求目標不含路徑者回 400(2026-12-24;2026-12-25 gm1531 改由關卡判定)
 

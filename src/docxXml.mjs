@@ -73,6 +73,30 @@ function pPrOf(p) {
 
 
 /**
+ * 改寫段落之段落屬性w:pPr之內容
+ *
+ * 自閉合之段落(如Word寫出之空段落`<w:p w:rsidR="…"/>`)與自閉合之w:pPr先展開，沒有w:pPr者補上，其餘內容不動。
+ *
+ * @param {String} p 輸入段落XML字串
+ * @param {Function} fn 輸入改寫函數，傳入w:pPr之內容(沒有為空字串)，回傳新內容
+ * @returns {String} 回傳段落XML字串，內容未變者原樣回傳
+ */
+function editPPr(p, fn) {
+    let m = p.match(/^(<w:p\b[^>]*?)(\/>$|>)(?:(\s*)(?:<w:pPr\s*\/>|<w:pPr>([\s\S]*?)<\/w:pPr>))?/)
+    if (m === null) {
+        return p
+    }
+    let inner = m[4] || ''
+    let innerNew = fn(inner)
+    if (innerNew === inner) {
+        return p
+    }
+    let rest = m[2] === '/>' ? '</w:p>' : p.slice(m[0].length)
+    return `${m[1]}>${m[3] || ''}<w:pPr>${innerNew}</w:pPr>${rest}`
+}
+
+
+/**
  * 依序列出document.xml之段落與其是否位於表格內
  *
  * @param {String} doc 輸入document.xml字串
@@ -102,7 +126,7 @@ function scanParas(doc) {
 /**
  * 建立段落改寫之登錄表
  *
- * 以段落起點為鍵登錄改寫函數(依登錄順序套用)與插於段落前之內容，apply時由後往前套用，使各段落之位置不受前段改寫影響。
+ * 以段落起點為鍵登錄改寫函數(依登錄順序套用)與插於段落前之內容，apply時由前往後取各段落與其間之片段，最後一次接成結果(逐段落重組整份文字者，耗時隨文件大小成平方)。
  *
  * @returns {Object} 回傳{addEdit(p,fn),addPre(p,s),apply(doc)}，apply回傳改寫後之doc
  */
@@ -121,14 +145,14 @@ function createEdits() {
         editOf(p).pre.push(s)
     }
     let apply = (doc) => {
-        for (let { p, fns, pre } of [...edits.values()].sort((a, b) => b.p.start - a.p.start)) {
-            let x = p.xml
-            for (let fn of fns) {
-                x = fn(x)
-            }
-            doc = doc.slice(0, p.start) + pre.join('') + x + doc.slice(p.end)
+        let out = []
+        let pos = 0
+        for (let { p, fns, pre } of [...edits.values()].sort((a, b) => a.p.start - b.p.start)) {
+            out.push(doc.slice(pos, p.start), ...pre, fns.reduce((x, fn) => fn(x), p.xml))
+            pos = p.end
         }
-        return doc
+        out.push(doc.slice(pos))
+        return out.join('')
     }
     return { addEdit, addPre, apply }
 }
@@ -153,4 +177,4 @@ function writeDocx(z, parts = {}) {
 }
 
 
-export { unesc, esc, escRe, textOf, tElem, pPrOf, scanParas, createEdits, writeDocx }
+export { unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx }

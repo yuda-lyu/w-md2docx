@@ -1,4 +1,5 @@
 import fs from 'fs'
+import net from 'net'
 import path from 'path'
 import get from 'lodash-es/get.js'
 import isstr from 'wsemi/src/isstr.mjs'
@@ -16,7 +17,8 @@ import strOneline from 'wsemi/src/strOneline.mjs'
 import pmRetry from 'wsemi/src/pmRetry.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
-import { toErrText } from './utils.mjs'
+import scanImgRefs from './mdImgRefs.mjs'
+import { toErrText, toSafeName, snapOpt, chkOutsApart } from './utils.mjs'
 
 
 //hostDef, portDef: 服務位置預設值(與 rmApiServer 預設埠一致)
@@ -44,6 +46,10 @@ function isTimeoutErr(err) {
     let name = get(err, 'name', '')
     return name === 'TimeoutError' || name === 'AbortError'
 }
+
+
+//toOrigin: 由主機位址與埠組服務網址, IPv6位址須加中括號(已帶者照用)
+let toOrigin = (host, port) => `http://${net.isIPv6(host) ? `[${host}]` : host}:${port}`
 
 
 //readConn: 讀服務位置、權杖與逾時(cvMdTo、health共用), 給了而無效之url、port與環境變數WMD2DOCX_PORT即拋錯(訊息不含傳入之值)
@@ -89,7 +95,7 @@ function readConn(rd, timeoutDef) {
             port = portDef
         }
 
-        url = `http://${host}:${port}`
+        url = toOrigin(host, port)
     }
 
     //帶帳密之網址即拋錯: fetch不接受(每次皆失敗而重試無益), 且錯誤訊息與重試提示可能夾帶帳密; 認證一律用opt.token(訊息不含值)
@@ -140,6 +146,36 @@ function cleanServText(v, errText, maxLen) {
 }
 
 
+//fetchText: 送出請求並讀完回應本體, 回傳{ ok, status, text }; 讀取本體期間之斷線、逾時與連線階段者同樣以reject回報
+async function fetchText(url, o) {
+    let res = await fetch(url, o)
+    let text = await res.text()
+    return { ok: res.ok, status: res.status, text }
+}
+
+
+//parseReply: 判讀服務回應(cvMdTo、health共用), 回傳{ rt, msg }: rt為回應之JSON物件(不是者為null), msg為''代表成功, 否則為失敗原因
+//  依序取服務端之error(經cleanServText); HTTP狀態非成功者為'HTTP <狀態碼>'; 狀態為成功而內容不合者指明內容不合, 不以'HTTP 200'當失敗原因
+function parseReply(res, errText) {
+    let rt = null
+    try {
+        rt = JSON.parse(res.text)
+    }
+    catch (err) {
+        //不是JSON, 如前方代理之錯誤頁
+    }
+    rt = isobj(rt) ? rt : null
+    if (res.ok && get(rt, 'success') === true) {
+        return { rt, msg: '' }
+    }
+    let msg = get(rt, 'error', '')
+    if (isShowable(msg)) {
+        return { rt, msg: cleanServText(msg, errText, 2000) }
+    }
+    return { rt, msg: res.ok ? 'the response is not the expected JSON' : `HTTP ${res.status}` }
+}
+
+
 //textMissing: 服務端回覆之missing(缺圖之相對檔名陣列)組成接在訊息後之文字, 沒有可列者為''(舊版服務沒有missing)
 //  只取有可顯示文字之字串, 至多列10個, 每個經cleanServText並以200字元為限
 function textMissing(missing, errText) {
@@ -155,62 +191,75 @@ function textMissing(missing, errText) {
 }
 
 
+//candsOf: 引用可能對應之路徑, 即原字串與URL解碼後字串(md內可能為URL編碼之中文檔名), 相同或無法解碼者只有原字串
+function candsOf(ref) {
+    try {
+        return [...new Set([ref, decodeURIComponent(ref)])]
+    }
+    catch (err) {
+        return [ref] //非法percent序列
+    }
+}
+
+
+//isAbsPath: 任一平台上算絕對路徑者(含以反斜線開頭、磁碟相對如'C:a.png')
+//why: 只以本機平台判定時, 其他平台寫法之絕對路徑會被當成相對路徑而讀取並送出; 須先於任何檔案系統呼叫判定
+let isAbsPath = (p) => path.win32.isAbsolute(p) || path.posix.isAbsolute(p) || /^[A-Za-z]:/.test(p)
+
+
 /**
- * 掃描Markdown內引用之本機相對路徑資產(圖片等)
+ * 掃描Markdown內引用之本機相對路徑圖片
  *
- * 涵蓋html之&lt;img src="…"&gt;與markdown之![](…)；排除網路位址、data協定、mailto、錨點與絕對路徑，並去除錨點與查詢字串。
+ * 以與轉檔端相同之Markdown解析器判讀，與轉檔時實際引用之圖片一致：涵蓋md圖片語法(行內、角括號、參照式)與html之img標籤(src可無引號)，程式碼、註解與數學式內之同形文字不算；排除網路位址、data等協定、錨點與絕對路徑。引用原樣回傳，不解碼、不去除查詢字串與錨點。
  *
  * @param {String} md 輸入Markdown內容字串
- * @returns {Array} 回傳相對路徑字串陣列(已去重)
+ * @returns {Array} 回傳相對路徑字串陣列(已去重)，html之img標籤所引用者在前
  * @example
  *
  * console.log(scanAssetPaths('![a](pics/a.png)\n<img src="pics/b.png" />\n![c](https://x.com/c.png)'))
- * // => [ 'pics/a.png', 'pics/b.png' ]
+ * // => [ 'pics/b.png', 'pics/a.png' ]
  *
  */
 function scanAssetPaths(md) {
-    let ps = new Set()
+    return scanImgRefs(md).filter((ref) => {
+        //網路位址等協定(至少2字元)、協定相對與錨點不需夾帶, 判定同轉檔端
+        if (ref === '' || /^(?:[A-Za-z][A-Za-z0-9+.-]+:|\/\/|#)/.test(ref)) {
+            return false
+        }
+        return !candsOf(ref).some(isAbsPath)
+    })
+}
 
-    if (!isstr(md)) {
-        return []
-    }
 
-    let add = (v) => {
-        if (!isstr(v)) {
-            return
-        }
-        let p = v.trim().replace(/^<|>$/g, '')
-        if (p === '') {
-            return
-        }
-        if (/^(https?:)?\/\//i.test(p) || /^data:/i.test(p) || /^mailto:/i.test(p) || /^#/.test(p)) {
-            return //網路位址、內嵌資料與錨點不需夾帶
-        }
-        if (/^[a-zA-Z]:/.test(p) || p.startsWith('/')) {
-            return //絕對路徑不夾帶(服務端一律拒收)
-        }
-        p = p.split('#')[0].split('?')[0] //去除錨點與查詢字串
-        if (p === '') {
-            return
-        }
-        ps.add(p)
-    }
+//readAssetsCore: 同readAssets; fillLocal、fillSent將引用內之'{title}'換成本機、服務端之來源檔名(轉檔端於解析圖片路徑前亦如此取代)
+function readAssetsCore(md, dirMd, fillLocal, fillSent) {
+    let assets = []
+    let missing = []
+    for (let ref of scanAssetPaths(md)) {
 
-    for (let m of md.matchAll(/<img[^>]*?\ssrc\s*=\s*["']([^"']+)["']/gi)) {
-        add(m[1])
-    }
-    for (let m of md.matchAll(/!\[[^\]]*\]\(\s*([^)\s]+)/g)) {
-        add(m[1])
-    }
+        //實體檔, 原字串與解碼後字串皆嘗試, 跟進連結(指向一般檔案者)
+        let fpHit = candsOf(fillLocal(ref))
+            .map((c) => path.resolve(dirMd, c))
+            .find((fp) => fsIsFile(fp, { followLink: true }))
+        if (fpHit === undefined) {
+            missing.push(fillLocal(ref))
+            continue
+        }
 
-    return [...ps]
+        assets.push({
+            path: fillSent(ref),
+            base64: fs.readFileSync(fpHit).toString('base64'),
+        })
+
+    }
+    return { assets, missing }
 }
 
 
 /**
  * 讀取Markdown引用之資產檔並轉base64
  *
- * path一律回傳md內之原字串(服務端據以還原相對路徑)；實體檔則原字串與URL解碼後字串皆嘗試。
+ * path一律回傳md內之原字串(服務端據以還原相對路徑)；實體檔則原字串與URL解碼後字串皆嘗試，為連結者讀其所指之檔。絕對路徑(含以反斜線開頭者)不讀取、不夾帶。
  *
  * @param {String} md 輸入Markdown內容字串
  * @param {String} dirMd 輸入Markdown所在資料夾位置字串，相對路徑以此為基準
@@ -222,67 +271,28 @@ function scanAssetPaths(md) {
  *
  */
 function readAssets(md, dirMd) {
-    let assets = []
-    let missing = []
-
-    if (!isestr(dirMd)) {
-        dirMd = '.'
-    }
-
-    for (let p of scanAssetPaths(md)) {
-
-        //候選實體路徑(md 內可能為 URL 編碼之中文檔名)
-        let cands = [p]
-        try {
-            let dec = decodeURIComponent(p)
-            if (dec !== p) {
-                cands.push(dec)
-            }
-        }
-        catch (err) {
-            //非法 percent 序列, 略過解碼候選
-        }
-
-        let fpHit = ''
-        for (let c of cands) {
-            let fp = path.resolve(dirMd, c)
-            if (fsIsFile(fp)) {
-                fpHit = fp
-                break
-            }
-        }
-
-        if (fpHit === '') {
-            missing.push(p)
-            continue
-        }
-
-        assets.push({
-            path: p,
-            base64: fs.readFileSync(fpHit).toString('base64'),
-        })
-
-    }
-    return { assets, missing }
+    return readAssetsCore(md, isestr(dirMd) ? dirMd : '.', (v) => v, (v) => v)
 }
 
 
 /**
  * 將本機Markdown檔送至轉檔服務，取回並寫出Html與(或)Docx
  *
- * 供無Microsoft Word之機器產製docx：讀取本機md與其引用之圖片，送至rmApiServer轉檔後寫回本機。連線層失敗會自動重試；逾時與HTTP錯誤不重試。
+ * 供無Microsoft Word之機器產製docx：讀取本機md與其引用之圖片，送至rmApiServer轉檔後寫回本機。連線層失敗會自動重試，讀取回應時斷線者亦同；逾時與HTTP錯誤不重試。重試不會在服務端留下未取走之結果，惟服務端已受理之轉檔仍會做完。
+ * md引用之圖片以與轉檔端相同之解析器判讀(見scanAssetPaths)；絕對路徑(含以反斜線開頭者)不讀取、不夾帶。
+ * 輸出位置(含未給時由md檔名推得者)不得與fpInMd、fpInTemp或彼此為同一檔(依實際位置判定，含大小寫、上層路徑、短檔名、連結與硬連結)，違者reject，如'invalid opt.fpOutDocx: must not be the same file as opt.fpInMd'，不送出請求也不寫檔。各產物皆有內容才開始寫檔，缺其一者既有之檔皆不變。
  * 服務端只接受md引用所夾帶之本機相對路徑圖檔、data:與錨點：以網址或絕對路徑引用之圖片(本函數不夾帶)、以..跳出md所在資料夾之相對路徑，服務端回400而reject。
  * opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；fpOutDocx、fpOutHtml給了而無效(非字串、全空白、含NUL)即reject，不送出請求也不寫檔，不改用預設位置；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；服務網址帶帳密(user:password@)者同樣reject且不連線(認證請用opt.token)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。
  *
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，帶帳密(user@)即reject'invalid opt.host: must not contain a username or password'(環境變數所給者訊息指名WMD2DOCX_HOST)，預設'127.0.0.1'
+ * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，IPv6位址可不帶中括號，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，帶帳密(user@)即reject'invalid opt.host: must not contain a username or password'(環境變數所給者訊息指名WMD2DOCX_HOST)，預設'127.0.0.1'
  * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數(可為數字字串)，給了而無效即reject'invalid opt.port: must be an integer from 1 to 65535'；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject'invalid WMD2DOCX_PORT: must be an integer from 1 to 65535')，再無則用22000，預設22000
  * @param {String} [opt.url=''] 輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，帶帳密即reject'invalid opt.url: must not contain a username or password'，''視為未給，預設''
- * @param {String} opt.fpInMd 輸入來源Markdown檔位置字串
+ * @param {String} opt.fpInMd 輸入來源Markdown檔位置字串，可以是指向檔案之連結
  * @param {String} [opt.fpOutDocx=''] 輸入轉出Docx檔位置字串，未給(含undefined、null)或''且fpOutHtml亦同時，於md旁產出同名docx(既有之同名檔會被取代)，給了而無效即reject'invalid opt.fpOutDocx: must be a non-blank path string without NUL (or an empty string for the default)'，預設''
  * @param {String} [opt.fpOutHtml=''] 輸入轉出Html檔位置字串，未給(含undefined、null)或''為不產出html，給了而無效即reject'invalid opt.fpOutHtml: must be a non-blank path string without NUL (or an empty string for the default)'，預設''
- * @param {String} [opt.fpInTemp=''] 輸入本機Docx模板檔位置字串，給予時以base64夾帶至服務端，預設''
- * @param {String} [opt.templateName=''] 輸入服務端模板檔名字串，預設''
+ * @param {String} [opt.fpInTemp=''] 輸入本機Docx模板檔位置字串，可以是指向檔案之連結，給予時以base64夾帶至服務端，預設''
+ * @param {String} [opt.templateName=''] 輸入服務端模板檔名字串，須恰為health回傳之templates其中之一，否則服務端回400而reject；給了而非字串即reject'invalid opt.templateName: must be a string'且不連線；''為服務端之預設模板，預設''
  * @param {String} [opt.name=''] 輸入輸出檔名主體字串，未給則取md檔名，預設''
  * @param {String} [opt.token=''] 輸入x-api-token字串，去除前後空白後送出，全空白視為未給，未給則取環境變數WMD2DOCX_TOKEN(同樣去除前後空白)，預設''
  * @param {Object} [opt.optMd2html] 輸入傳予w-md2html之設定物件
@@ -291,7 +301,7 @@ function readAssets(md, dirMd) {
  * @param {Boolean|Object} [opt.toc=false] 輸入是否於服務端添加章節目錄、圖目錄、表目錄並重編頁碼(true或addDocxToc之設定物件，其timeoutMs由服務端決定而不採用)；有產出docx而服務端回應未帶目錄結果時(服務端版本不支援)reject且不寫檔，預設false
  * @param {Integer} [opt.timeoutMs=600000] 輸入逾時毫秒數，1至2147483647之整數，非預期之值(0、小數、超過計時器上限、非數字)採預設，轉檔含Word啟動故預設10分鐘，預設600000
  * @param {Integer} [opt.retries=3] 輸入連線層失敗之重試次數，0至4294967295之整數，非預期之值採預設3；重試前依序等待3、8、15秒(其後皆15秒)，逾時不重試，預設3
- * @returns {Promise} 回傳Promise，resolve回傳結果物件{ms,nAssets,template,[html],[docx],[keepCaption],[toc]}，其中html與docx為{fp,size}，keepCaption與toc為服務端之同名結果，reject回傳錯誤訊息字串(本機檔不存在之訊息不含路徑；服務端回報缺圖者於末尾以括號列出缺少之檔名，至多10個，須兩端皆為有此功能之版本；取自服務端之文字皆遮罩服務網址與權杖、控制字元與雙向控制字元換為空白並壓成單行，錯誤說明以2000字元、各檔名以200字元為限，超過者接'...')
+ * @returns {Promise} 回傳Promise，resolve回傳結果物件{ms,nAssets,template,[html],[docx],[keepCaption],[toc]}，其中html與docx為{fp,size}，keepCaption與toc為服務端之同名結果，reject回傳錯誤訊息字串(本機檔不存在之訊息不含路徑；服務端回報缺圖者於末尾以括號列出缺少之檔名，至多10個，須兩端皆為有此功能之版本；取自服務端之文字皆遮罩服務網址與權杖、控制字元與雙向控制字元換為空白並壓成單行，錯誤說明以2000字元、各檔名以200字元為限，超過者接'...'；回應狀態為成功而內容不合者為'Conversion failed: the response is not the expected JSON')
  * @example
  *
  * import { cvMdTo } from 'w-md2docx/src/rmApiClient.mjs'
@@ -308,15 +318,17 @@ function readAssets(md, dirMd) {
  */
 async function cvMdTo(opt = {}) {
 
-    //rd, url, token, timeoutMs, fpOutDocx, fpOutHtml (給了而無效之opt、url、port、fpOutDocx、fpOutHtml即reject, 不連線、不寫檔)
+    //rd, url, token, timeoutMs, fpOutDocx, fpOutHtml, templateName (給了而無效之opt、url、port、fpOutDocx、fpOutHtml、templateName即reject, 不連線、不寫檔)
     let rd = getOptReader('w-md2docx rmApiClient cvMdTo', opt)
     let conn = null
     let fpOutDocx = ''
     let fpOutHtml = ''
+    let templateName = ''
     try {
         conn = readConn(rd, 600000)
         fpOutDocx = readFpOut(rd, 'fpOutDocx')
         fpOutHtml = readFpOut(rd, 'fpOutHtml')
+        templateName = rd.strict('templateName', '', isstr, 'a string')
     }
     catch (err) {
         return Promise.reject(toErrText(err))
@@ -332,8 +344,14 @@ async function cvMdTo(opt = {}) {
         return Promise.reject('fpInMd must be a non-empty string')
     }
     fpInMd = path.resolve(fpInMd)
-    if (!fsIsFile(fpInMd)) {
+    if (!fsIsFile(fpInMd, { followLink: true })) {
         return Promise.reject('fpInMd does not exist') //why: 不回顯本機路徑(MD-D6, V20)
+    }
+
+    //fpInTemp
+    let fpInTemp = rd('fpInTemp', '', isestr)
+    if (fpInTemp !== '') {
+        fpInTemp = path.resolve(fpInTemp)
     }
 
     //fpOutDocx, fpOutHtml
@@ -342,6 +360,15 @@ async function cvMdTo(opt = {}) {
     if (fpOutDocx === '' && fpOutHtml === '') {
         //未指定輸出時, 預設於 md 旁產出同名 docx
         fpOutDocx = path.resolve(path.dirname(fpInMd), `${path.basename(fpInMd).replace(/\.md$/i, '')}.docx`)
+    }
+
+    //輸出位置(含上列推得者)不得與來源md、模板、彼此為同一檔, 先於連線與寫檔檢查
+    let errOut = chkOutsApart(
+        [{ name: 'opt.fpOutDocx', fp: fpOutDocx }, { name: 'opt.fpOutHtml', fp: fpOutHtml }],
+        [{ name: 'opt.fpInMd', fp: fpInMd }, { name: 'opt.fpInTemp', fp: fpInTemp }]
+    )
+    if (errOut !== '') {
+        return Promise.reject(errOut)
     }
 
     //out (依欲寫出之檔案決定)
@@ -353,19 +380,19 @@ async function cvMdTo(opt = {}) {
         out = 'html'
     }
 
-    //md 與資產
-    let md = fs.readFileSync(fpInMd, 'utf8')
-    let dirMd = path.dirname(fpInMd)
-    let { assets, missing } = readAssets(md, dirMd)
-    if (missing.length > 0) {
-        //why: 轉檔端(w-md2html)對缺圖一律 reject, 本機先擋下可省去夾帶其餘資產之上傳
-        return Promise.reject(`${missing.length} asset file(s) referenced in md do not exist: ${missing.join(', ')}`)
-    }
-
     //name (輸出檔名主體, 未指定則取 md 檔名)
     let name = rd('name', '', isestr)
     if (name === '') {
         name = path.basename(fpInMd).replace(/\.md$/i, '')
+    }
+
+    //md 與資產
+    let md = fs.readFileSync(fpInMd, 'utf8')
+    let fill = (title) => (ref) => ref.replaceAll('{title}', () => title)
+    let { assets, missing } = readAssetsCore(md, path.dirname(fpInMd), fill(path.parse(fpInMd).name), fill(toSafeName(name)))
+    if (missing.length > 0) {
+        //why: 轉檔端(w-md2html)對缺圖一律 reject, 本機先擋下可省去夾帶其餘資產之上傳
+        return Promise.reject(`${missing.length} asset file(s) referenced in md do not exist: ${missing.join(', ')}`)
     }
 
     //body
@@ -377,30 +404,27 @@ async function cvMdTo(opt = {}) {
     }
     let optMd2html = rd('optMd2html', null, isobj)
     if (optMd2html !== null) {
-        body.optMd2html = optMd2html
+        body.optMd2html = snapOpt(optMd2html)
     }
     let optHtml2docx = rd('optHtml2docx', null, isobj)
     if (optHtml2docx !== null) {
-        body.optHtml2docx = optHtml2docx
+        body.optHtml2docx = snapOpt(optHtml2docx)
     }
-    let templateName = rd('templateName', '', isestr)
     if (templateName !== '') {
-        body.templateName = templateName.trim()
+        body.templateName = templateName
     }
     let keepCaption = rd.read('keepCaption')
     let needKeep = (keepCaption === true || isobj(keepCaption))
     if (needKeep) {
-        body.keepCaption = keepCaption
+        body.keepCaption = isobj(keepCaption) ? snapOpt(keepCaption) : true
     }
     let toc = rd.read('toc')
     let needToc = (toc === true || isobj(toc))
     if (needToc) {
-        body.toc = toc
+        body.toc = isobj(toc) ? snapOpt(toc) : true
     }
-    let fpInTemp = rd('fpInTemp', '', isestr)
     if (fpInTemp !== '') {
-        fpInTemp = path.resolve(fpInTemp)
-        if (!fsIsFile(fpInTemp)) {
+        if (!fsIsFile(fpInTemp, { followLink: true })) {
             return Promise.reject('fpInTemp does not exist') //why: 不回顯本機路徑(MD-D6, V20)
         }
         body.templateBase64 = fs.readFileSync(fpInTemp).toString('base64')
@@ -415,10 +439,18 @@ async function cvMdTo(opt = {}) {
     //post
     //why: 連線層失敗(網路瞬斷、服務端重啟、TCP 佇列滿)屬暫時性, 須重試;
     //     逾時與業務錯誤(HTTP 4xx/5xx)則不重試——前者重試只會更久, 後者重試結果相同(HTTP回應為fulfilled, 不重試)
-    let cBody = JSON.stringify(body)
+    //     讀完回應本體才算一次嘗試成功: 本體讀到一半斷線者同樣重試, 讀取期間逾時者同樣以逾時回報
+    //     重試不會在服務端留下未取走之結果: 服務端於同一請求內回覆結果, 回覆前即刪除該次之作業夾, 沒有另行保存待領之結果(見cvMdTo.mjs)
+    let cBody = ''
+    try {
+        cBody = JSON.stringify(body)
+    }
+    catch (err) {
+        return Promise.reject('invalid opt: must be serializable as JSON') //設定物件內層之值讀取拋錯、循環引用等; 原錯誤可能含使用端內容故不傳出
+    }
     let res = null
     try {
-        res = await pmRetry(() => fetch(`${url}/api/convert`, {
+        res = await pmRetry(() => fetchText(`${url}/api/convert`, {
             method: 'POST',
             headers,
             body: cBody,
@@ -440,10 +472,8 @@ async function cvMdTo(opt = {}) {
     }
 
     //rt
-    let rt = await res.json().catch(() => null)
-    if (!res.ok || !isobj(rt) || rt.success !== true) {
-        let msg = get(rt, 'error', '')
-        msg = isShowable(msg) ? cleanServText(msg, errText, 2000) : `HTTP ${res.status}`
+    let { rt, msg } = parseReply(res, errText)
+    if (msg !== '') {
         return Promise.reject(`Conversion failed: ${msg}${textMissing(get(rt, 'missing'), errText)}`)
     }
 
@@ -455,7 +485,7 @@ async function cvMdTo(opt = {}) {
         return Promise.reject(`The conversion service did not report the TOC result, it may not support toc, please update w-md2docx on the service: ${maskedUrl}`)
     }
 
-    //寫出並驗證產物(以實體檔大小為準)
+    //rw
     let rw = { ms: rt.ms, nAssets: rt.nAssets, template: rt.template }
     if (isobj(get(rt, 'keepCaption'))) {
         rw.keepCaption = rt.keepCaption
@@ -464,34 +494,26 @@ async function cvMdTo(opt = {}) {
         rw.toc = rt.toc
     }
 
-    let writeOne = (fpOut, one, tag) => {
-        if (fpOut === '') {
-            return ''
-        }
-        let b64 = get(one, 'base64', '')
+    //items, 先確認各產物皆有內容才開始寫檔, 缺其一者不動任何既有之檔
+    let items = [{ fp: fpOutHtml, tag: 'html' }, { fp: fpOutDocx, tag: 'docx' }].filter((v) => v.fp !== '')
+    for (let v of items) {
+        let b64 = get(rt, [v.tag, 'base64'], '')
         if (!isestr(b64)) {
-            return `the service did not return ${tag}`
+            return Promise.reject(`the service did not return ${v.tag}`)
         }
-        //why: 原子寫入(上層資料夾自動建立), 中途中止不留半份檔; 失敗訊息不含路徑(MD-D6)
-        let rw1 = fsWriteBufferAtomic(fpOut, Buffer.from(b64, 'base64'))
-        if (get(rw1, 'error') !== undefined) {
-            return `Failed to write ${tag}: ${toErrText(rw1.error)}`
+        v.buf = Buffer.from(b64, 'base64')
+        if (v.buf.length === 0) {
+            return Promise.reject(`the service returned an empty ${v.tag}`)
         }
-        let size = fs.statSync(fpOut).size
-        if (size === 0) {
-            return `${tag} is empty after being written`
-        }
-        rw[tag] = { fp: fpOut, size }
-        return ''
     }
 
-    let errWrite = writeOne(fpOutHtml, rt.html, 'html')
-    if (errWrite !== '') {
-        return Promise.reject(errWrite)
-    }
-    errWrite = writeOne(fpOutDocx, rt.docx, 'docx')
-    if (errWrite !== '') {
-        return Promise.reject(errWrite)
+    //why: 原子寫入(上層資料夾自動建立), 中途中止不留半份檔; 失敗訊息不含路徑(MD-D6)
+    for (let { fp, tag, buf } of items) {
+        let r = fsWriteBufferAtomic(fp, buf)
+        if (get(r, 'error') !== undefined) {
+            return Promise.reject(`Failed to write ${tag}: ${toErrText(r.error)}`)
+        }
+        rw[tag] = { fp, size: buf.length }
     }
 
     return rw
@@ -501,10 +523,10 @@ async function cvMdTo(opt = {}) {
 /**
  * 查詢轉檔服務之健康狀態
  *
- * opt之讀取與檢查同cvMdTo(非一般物件、url、port、環境變數WMD2DOCX_PORT給了而無效即reject且不連線)；reject訊息中之服務網址經遮罩(如'http://***')。
+ * opt之讀取與檢查同cvMdTo(非一般物件、url、port、環境變數WMD2DOCX_PORT給了而無效即reject且不連線)；回應不是成功者一律reject，訊息為'Health check failed: '接服務端之錯誤說明(處理同cvMdTo)，沒有者為HTTP狀態碼；reject訊息中之服務網址經遮罩(如'http://***')。
  *
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
+ * @param {String} [opt.host='127.0.0.1'] 輸入服務主機位址(ip或網域)字串，IPv6位址可不帶中括號，全空白視為未給，未給則取環境變數WMD2DOCX_HOST，再無則用'127.0.0.1'，預設'127.0.0.1'
  * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數，給了而無效即reject；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject)，再無則用22000，預設22000
  * @param {String} [opt.url=''] 輸入服務完整位址字串，須為http或https網址，給予時覆寫host與port，給了而無效或帶帳密即reject，''視為未給，預設''
  * @param {String} [opt.token=''] 輸入x-api-token字串，去除前後空白後送出，全空白視為未給，未給則取環境變數WMD2DOCX_TOKEN，預設''
@@ -541,16 +563,16 @@ async function health(opt = {}) {
     //fetch
     let res = null
     try {
-        res = await fetch(`${url}/api/health`, { headers, signal: AbortSignal.timeout(timeoutMs) })
+        res = await fetchText(`${url}/api/health`, { headers, signal: AbortSignal.timeout(timeoutMs) })
     }
     catch (err) {
         return Promise.reject(`Unable to connect to the conversion service ${maskedUrl}: ${errText(err)}`)
     }
 
     //rt
-    let rt = await res.json().catch(() => null)
-    if (!isobj(rt)) {
-        return Promise.reject(`Invalid response from the conversion service ${maskedUrl}: HTTP ${res.status}`)
+    let { rt, msg } = parseReply(res, errText)
+    if (msg !== '') {
+        return Promise.reject(`Health check failed: ${msg}`)
     }
 
     return rt

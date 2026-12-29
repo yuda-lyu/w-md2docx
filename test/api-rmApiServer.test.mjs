@@ -6,6 +6,7 @@ import assert from 'assert'
 import rmApiServer from '../src/rmApiServer.mjs'
 import cvMdTo from '../src/cvMdTo.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
+import runServerWithFake from './tools/serverFake.mjs'
 import { parts, buildDocx } from './tools/docxFixture.mjs'
 import { genTallPng } from './tools/imgFixture.mjs'
 import { withForeignBinLock } from './tools/foreignBinLock.mjs'
@@ -24,12 +25,16 @@ describe('rmApiServer', function() {
     let srv = null
     let url = ''
 
+    //fetchClose: 對共用伺服器之請求一律要求用畢關閉連線, 不留閒置連線給之後之請求(規則帳本 R-TEST-3)
+    //why: 本檔有數案以同步子行程執行(tools/fakeHtml2docx.mjs), 其間事件迴圈停住; 停住約6秒者, 閒置連線已由伺服端關閉而用戶端尚未得知, 下一個請求即得ECONNRESET
+    let fetchClose = (u, o = {}) => fetch(u, { ...o, headers: { ...o.headers, connection: 'close' } })
+
     let post = (body, q = '', tk = token) => {
         let headers = { 'content-type': 'application/json' }
         if (tk !== '') {
             headers['x-api-token'] = tk
         }
-        return fetch(`${url}/api/convert${q}`, { method: 'POST', headers, body: JSON.stringify(body) })
+        return fetchClose(`${url}/api/convert${q}`, { method: 'POST', headers, body: JSON.stringify(body) })
     }
 
     before(async function() {
@@ -63,7 +68,7 @@ describe('rmApiServer', function() {
     })
 
     it('GET / 不需token, 回服務說明', async function() {
-        let res = await fetch(`${url}/`)
+        let res = await fetchClose(`${url}/`)
         assert.strict.equal(res.status, 200)
         let r = await res.json()
         assert.strict.equal(r.service, 'w-md2docx')
@@ -71,7 +76,7 @@ describe('rmApiServer', function() {
     })
 
     it('/api/* 無token或錯token回401', async function() {
-        let res = await fetch(`${url}/api/health`)
+        let res = await fetchClose(`${url}/api/health`)
         assert.strict.equal(res.status, 401)
         let r = await res.json()
         assert.strict.deepEqual(r, { success: false, error: 'unauthorized' })
@@ -82,17 +87,17 @@ describe('rmApiServer', function() {
     //R-SEC-4: 驗證由各路由宣告, 未知路徑不屬任何路由, 不論有無權杖皆404; MD-D9: 等長而內容不同、前綴相同、大小寫不同者皆拒
     it('/api/* 權杖比對: 等長錯值、前綴、大小寫不同皆401; 未定義之/api/路由不論有無權杖皆404', async function() {
         for (let tk of ['tk-tesT', 'tk-tes', 'tk-test-', 'TK-TEST']) {
-            let res = await fetch(`${url}/api/health`, { headers: { 'x-api-token': tk } })
+            let res = await fetchClose(`${url}/api/health`, { headers: { 'x-api-token': tk } })
             assert.strict.equal(res.status, 401, tk)
         }
-        let res1 = await fetch(`${url}/api/nope`)
+        let res1 = await fetchClose(`${url}/api/nope`)
         assert.strict.equal(res1.status, 404)
-        let res2 = await fetch(`${url}/api/nope`, { headers: { 'x-api-token': token } })
+        let res2 = await fetchClose(`${url}/api/nope`, { headers: { 'x-api-token': token } })
         assert.strict.equal(res2.status, 404)
     })
 
     it('GET /api/health 回環境狀態', async function() {
-        let res = await fetch(`${url}/api/health`, { headers: { 'x-api-token': token } })
+        let res = await fetchClose(`${url}/api/health`, { headers: { 'x-api-token': token } })
         assert.strict.equal(res.status, 200)
         let r = await res.json()
         assert.strict.equal(r.success, true)
@@ -127,7 +132,7 @@ describe('rmApiServer', function() {
     it('GET /api/health: 他行程持有轉檔器取得鎖時不等候, 回200且exeFound為false、exeDownloading為true, 其餘環境欄位照給', async function() {
         this.timeout(30000)
         let { value: v, guarded } = await withForeignBinLock(path.resolve(fdTmp, 'cache-held'), async () => {
-            let res = await fetch(`${url}/api/health`, { headers: { 'x-api-token': token } })
+            let res = await fetchClose(`${url}/api/health`, { headers: { 'x-api-token': token } })
             return { status: res.status, r: await res.json() }
         })
         assert.strict.equal(guarded, false, 'GET /api/health should not wait for the lock held by another process')
@@ -173,6 +178,54 @@ describe('rmApiServer', function() {
         assert.strict.equal(r.template, 'server')
     })
 
+    //給了而不在清單內者一律拒絕, 不靜默改用預設模板(否則請求端得到版面不同之成功結果)
+    it('POST /api/convert templateName給了而不在可用模板之清單內(含路徑、前後空白、大小寫不同、非字串)回400, 同時夾帶模板者亦同; undefined、null、空字串才用預設', async function() {
+        let msg = 'invalid templateName: must be one of the available templates (temp.docx)'
+        let tplB64 = fs.readFileSync('./src/templates/temp.docx').toString('base64')
+        for (let v of ['templates/temp.docx', '../templates/temp.docx', './temp.docx', '.\\temp.docx', path.resolve('./src/templates/temp.docx'), ' temp.docx', 'temp.docx ', '   ', 'TEMP.docx', 'temp', 5, 0, true, false, {}, [], ['temp.docx']]) {
+            for (let more of [{}, { templateBase64: tplB64 }]) {
+                let res = await post({ md: '# t', out: 'html', templateName: v, ...more })
+                assert.strict.equal(res.status, 400, JSON.stringify(v))
+                assert.strict.deepEqual(await res.json(), { success: false, error: msg }, JSON.stringify(v))
+            }
+        }
+        assert.strict.deepEqual(fs.readdirSync(dirWork).filter((v) => v.startsWith('tmpl_') || v.startsWith('job_')), [])
+        for (let tpl of [{}, { templateName: null }, { templateName: '' }]) {
+            let res = await post({ md: '# t', out: 'html', ...tpl })
+            assert.strict.deepEqual([res.status, (await res.json()).template], [200, 'default'], JSON.stringify(tpl))
+        }
+    })
+
+    it('模板檔為指向檔案之連結時照常採用(預設與以templateName指定者)', function() {
+        this.timeout(180000)
+        if (process.platform !== 'win32') {
+            this.skip()
+        }
+        let fpDocx = path.resolve(fdTmp, 'fixture-lnk.docx')
+        fs.writeFileSync(fpDocx, buildDocx(parts.body('內容。')))
+        let r = runServerWithFake(async ({ fs, path, start, dirWork }) => {
+            let dirTemplates = path.join(dirWork, 'tpl')
+            fs.mkdirSync(dirTemplates, { recursive: true })
+            fs.writeFileSync(path.join(dirTemplates, 'lnk.docx'), 'TEMPLATE')
+            //以替身令狀態查詢回報為連結(建立檔案之符號連結須另有權限)
+            let ori = fs.lstatSync
+            fs.lstatSync = (p, ...a) => {
+                let s = ori.call(fs, p, ...a)
+                if (path.basename(String(p)) === 'lnk.docx') {
+                    s.isFile = () => false
+                    s.isSymbolicLink = () => true
+                }
+                return s
+            }
+            let s = await start({ dirTemplates, templateDef: 'lnk.docx' })
+            let health = await s.get('/api/health')
+            let r1 = await s.post({ md: '# t', out: 'docx' })
+            let r2 = await s.post({ md: '# t', out: 'docx', templateName: 'lnk.docx' })
+            return [health.body.templateDefault === path.join(dirTemplates, 'lnk.docx'), r1.status, r1.body.template, r2.status, r2.body.template, globalThis.fakeHtml2docxTempSize]
+        }, { dirWork: path.resolve(fdTmp, 'work-lnk'), fpDocx })
+        assert.strict.deepEqual(r, [true, 200, 'default', 200, 'server', [8, 8]])
+    })
+
     it('POST /api/convert templateBase64 夾帶模板, 用畢刪除暫存模板', async function() {
         let tplB64 = fs.readFileSync('./src/templates/temp.docx').toString('base64')
         let res = await post({ md: '# t', out: 'html', templateBase64: tplB64 })
@@ -192,7 +245,7 @@ describe('rmApiServer', function() {
     })
 
     it('POST /api/convert 非JSON物件回400', async function() {
-        let res = await fetch(`${url}/api/convert`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-token': token }, body: '"str"' })
+        let res = await fetchClose(`${url}/api/convert`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-token': token }, body: '"str"' })
         assert.strict.equal(res.status, 400)
         let r = await res.json()
         assert.strict.deepEqual(r, { success: false, error: 'parameters must be provided as a JSON object' })
@@ -212,6 +265,24 @@ describe('rmApiServer', function() {
         let res4 = await post({ md: '# t', out: 'html', assets: [{ path: 'a.png', base64: 'QUI=' }, { path: 'C:/ZZECHO.png', base64: 'QUI=' }] })
         assert.strict.equal(res4.status, 400)
         assert.strict.deepEqual(await res4.json(), { success: false, error: 'invalid assets[1].path: must be a relative path' })
+    })
+
+    //規則帳本 R-ASSET-1
+    it('POST /api/convert 資產名稱為Windows保留裝置名或以點、空格結尾, 或寫不出(與另一資產之資料夾同名)時回400, 訊息不含路徑且不殘留作業夾', async function() {
+        let msgName = (i) => `invalid assets[${i}].path: must not contain a name that is reserved on Windows or ends with a dot or space`
+        for (let [paths, msg] of [
+            [['NUL'], msgName(0)],
+            [['a.png', 'pics/con'], msgName(1)],
+            [['AUX/ZZECHO.png'], msgName(0)],
+            [['ZZECHO.'], msgName(0)],
+            [['ZZECHO%20/a.png'], msgName(0)],
+            [['ZZECHO/a.png', 'ZZECHO'], 'invalid assets[1].path: must be a path that can be written as a file'],
+        ]) {
+            let res = await post({ md: '# t', out: 'html', assets: paths.map((v) => ({ path: v, base64: 'QUI=' })) })
+            assert.strict.equal(res.status, 400, paths.join())
+            assert.strict.deepEqual(await res.json(), { success: false, error: msg }, paths.join())
+        }
+        assert.strict.deepEqual(fs.readdirSync(dirWork).filter((v) => v.startsWith('job_')), [])
     })
 
     //MD-D14(MD3): base64欄位含非base64字元時拒收(400), 不寬鬆解碼續轉; 夾帶模板不寫入暫存
@@ -421,6 +492,25 @@ describe('rmApiServer', function() {
             let res = await fetch(`http://127.0.0.1:${s.server.info.port}/api/convert`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ md: '# t', out: 'html', templateName: 'a.docx' }) })
             assert.strict.equal(res.status, 400)
             assert.strict.deepEqual(await res.json(), { success: false, error: 'invalid templateName: must be one of the available templates (none)' })
+        }
+        finally {
+            await s.stop()
+        }
+    })
+
+    it('templateName所指為資料夾者(名稱以.docx結尾)回400, 不改用預設模板', async function() {
+        let dirTpl = path.resolve(fdTmp, 'templates-fd')
+        fs.mkdirSync(path.resolve(dirTpl, 'fd.docx'), { recursive: true })
+        fs.copyFileSync('./src/templates/temp.docx', path.resolve(dirTpl, 'temp.docx'))
+        let s = await rmApiServer({ port: 0, host: '127.0.0.1', dirTemplates: dirTpl, dirWork: path.resolve(fdTmp, 'work-fd') })
+        try {
+            let convert = (templateName) => fetchClose(`http://127.0.0.1:${s.server.info.port}/api/convert`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ md: '# t', out: 'html', templateName }) })
+            let res = await convert('fd.docx')
+            assert.strict.equal(res.status, 400)
+            let r = await res.json()
+            assert.strict.equal(r.success, false)
+            assert.strict.equal(r.error.startsWith('invalid templateName: must be one of the available templates ('), true)
+            assert.strict.equal((await convert('temp.docx')).status, 200) //同一夾內為檔案者照常採用
         }
         finally {
             await s.stop()
@@ -718,7 +808,7 @@ describe('rmApiServer', function() {
         assert.strict.deepEqual(runs.map((r) => r.startup), [
             { logs: [notice], kinds: ['warn'], funs: [] },
             { logs: [notice], kinds: ['warn'], funs: [] },
-            { logs: [], kinds: [], funs: [[notice, {}]] },
+            { logs: [], kinds: [], funs: [[notice, { reasonCode: 'noVerification' }]] },
             { logs: [], kinds: [], funs: [] },
         ])
         //標籤一律相同, 來源由摘要之route分辨
@@ -734,7 +824,7 @@ describe('rmApiServer', function() {
             assert.strict.equal(hasRaw(logs[0]), false, logs[0])
             assert.strict.deepEqual(runs[0][k].kinds, ['error'], k)
         }
-        //logDetail: 經console.error記原文
+        //logDetail: 經console.error記摘要與原文(原錯誤在err)
         for (let k of ['convert', 'selftest']) {
             assert.strict.equal(runs[1][k].logs.length, 1, runs[1][k].logs.join(' | '))
             assert.strict.equal(runs[1][k].logs[0].startsWith(label), true, runs[1][k].logs[0])
@@ -747,7 +837,7 @@ describe('rmApiServer', function() {
             assert.strict.equal(runs[2][k].funs.length, 1, k)
             let [tag, safe, detail] = runs[2][k].funs[0]
             assert.strict.equal(tag, label, k)
-            assert.strict.deepEqual(safe, { kind: 'html2docxFailed', reason: 'genFail', status: 500, route: routes[k], errType: 'Error' }, k)
+            assert.strict.deepEqual(safe, { kind: 'html2docxFailed', reason: 'genFail', reasonCode: 'genFail', status: 500, route: routes[k], errType: 'Error' }, k)
             assert.strict.equal(hasRaw(JSON.stringify(safe)), false, k)
             assert.strict.equal(detail.isErr, true, k)
             assert.strict.equal(hasRaw(detail.message), true, k)

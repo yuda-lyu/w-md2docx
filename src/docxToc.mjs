@@ -4,7 +4,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { unesc, esc, escRe, textOf, tElem, pPrOf, scanParas, createEdits, writeDocx } from './docxXml.mjs'
+import { unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx } from './docxXml.mjs'
 import { labelsDef, normLabels, hasObj, findCaptions, warnCapsLike, addKeepLines, addKeepNext, planKeepNext } from './docxKeep.mjs'
 
 
@@ -88,6 +88,11 @@ function normTocOpt(opt = {}) {
         replaceTocStyles: bols.replaceTocStyles,
     }
 }
+
+
+//insBefore: 於xml內第一個mark之前插入s
+//note: 以字串取代XML者, 取代內容一律以函數給: 直接給字串時其內之'$&'、'$$'等會被當成特殊記號, 使用端所給之名稱即被改寫
+let insBefore = (xml, mark, s) => xml.replace(mark, () => s + mark)
 
 
 //styleInfo: 樣式表之查詢(依名稱取編號、段落樣式之大綱階層含 basedOn 鏈、預設段落樣式、段落屬性之繼承鏈)
@@ -197,8 +202,8 @@ function addBlankHf(z) {
         let name = `${kind}_wmdcover.xml`
         let id = `rIdWmdCover_${kind}`
         z[`word/${name}`] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:${tag} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${para}</w:${tag}>`)
-        rels = rels.replace('</Relationships>', `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}" Target="${name}"/></Relationships>`)
-        types = types.replace('</Types>', `<Override PartName="/word/${name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/></Types>`)
+        rels = insBefore(rels, '</Relationships>', `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}" Target="${name}"/>`)
+        types = insBefore(types, '</Types>', `<Override PartName="/word/${name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`)
         refs += ['default', 'even', 'first'].map((t) => `<w:${kind}Reference w:type="${t}" r:id="${id}"/>`).join('')
     }
     z['word/_rels/document.xml.rels'] = strToU8(rels)
@@ -207,7 +212,7 @@ function addBlankHf(z) {
 }
 
 
-//toSeq: 段落文字中 [s, e) 之編號改為 SEQ 欄位, 顯示之編號不變(編號所在之文字段須只含文字)
+//toSeq: 段落文字中 [s, e) 之編號改為 SEQ 欄位, 顯示之編號不變(編號所在之文字段須只含文字); 編號有前導零者(如圖01)以同位數之數字格式顯示, 否則 Word 更新後成為圖1
 function toSeq(p, s, e, ident) {
     let runs = []
     let re = /<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g
@@ -236,14 +241,16 @@ function toSeq(p, s, e, ident) {
     let all = runs.map((r) => r.t).join('')
     let pre = r0.t.slice(0, s - r0.a)
     let post = r1.t.slice(e - r1.a)
+    let num = all.slice(s, e)
+    let fmt = /^0\d/.test(num) ? `\\# "${'0'.repeat(num.length)}"` : '\\* ARABIC'
     let x = ''
     if (pre) {
         x += run(rPr0, tElem(pre))
     }
     x += run(rPr0, '<w:fldChar w:fldCharType="begin"/>')
-    x += run(rPr0, `<w:instrText xml:space="preserve"> SEQ ${esc(ident)} \\* ARABIC </w:instrText>`)
+    x += run(rPr0, `<w:instrText xml:space="preserve"> SEQ ${esc(ident)} ${fmt} </w:instrText>`)
     x += run(rPr0, '<w:fldChar w:fldCharType="separate"/>')
-    x += run(rPr0, tElem(all.slice(s, e)))
+    x += run(rPr0, tElem(num))
     x += run(rPr0, '<w:fldChar w:fldCharType="end"/>')
     if (post) {
         x += run(rPr1, tElem(post))
@@ -254,12 +261,7 @@ function toSeq(p, s, e, ident) {
 
 //moveBold: 標題段落之粗體改由段落樣式提供(Word 產生目錄時會把標題文字之直接格式帶進目錄項目, 改由樣式提供後目錄項目不帶粗體, 標題外觀不變)
 function moveBold(p, styleId) {
-    if (/^<w:p\b[^>]*>\s*<w:pPr>/.test(p)) {
-        p = p.replace(/^(<w:p\b[^>]*>\s*)<w:pPr>/, `$1<w:pPr><w:pStyle w:val="${styleId}"/>`)
-    }
-    else {
-        p = p.replace(/^(<w:p\b[^>]*>)/, `$1<w:pPr><w:pStyle w:val="${styleId}"/></w:pPr>`)
-    }
+    p = editPPr(p, (x) => `<w:pStyle w:val="${styleId}"/>${x}`)
     let reOn = /<w:b\/>|<w:b w:val="(?:1|true|on)"\/>/
     let off = '<w:b w:val="0"/><w:bCs w:val="0"/>'
     return p.replace(/<w:r\b[^>]*>[\s\S]*?<\/w:r>/g, (r) => {
@@ -275,14 +277,14 @@ function moveBold(p, styleId) {
         //原非粗體之文字段明確設為不粗體, 維持原外觀(rPr 子元素順序: rStyle, rFonts, b, bCs, …)
         if (/<w:rPr>/.test(r)) {
             if (/<w:rFonts\b[^>]*\/>/.test(r)) {
-                return r.replace(/(<w:rFonts\b[^>]*\/>)/, `$1${off}`)
+                return r.replace(/<w:rFonts\b[^>]*\/>/, (x) => x + off)
             }
             if (/<w:rStyle\b[^>]*\/>/.test(r)) {
-                return r.replace(/(<w:rStyle\b[^>]*\/>)/, `$1${off}`)
+                return r.replace(/<w:rStyle\b[^>]*\/>/, (x) => x + off)
             }
-            return r.replace('<w:rPr>', `<w:rPr>${off}`)
+            return r.replace('<w:rPr>', (x) => x + off)
         }
-        return r.replace(/^(<w:r\b[^>]*>)/, `$1<w:rPr>${off}</w:rPr>`)
+        return r.replace(/^<w:r\b[^>]*>/, (x) => `${x}<w:rPr>${off}</w:rPr>`)
     })
 }
 
@@ -300,10 +302,10 @@ function dropLeadBreak(p) {
  *
  * 處理內容：圖名與表名之編號改為SEQ欄位、標題粗體改由段落樣式提供、目錄來源段落(列入目錄之標題、圖名、表名)設為段落內不分頁(keepLines)、圖名表名與其圖表同頁(keepWithObject)、於正文第1個標題前插入目錄與圖目錄、表目錄之欄位(無圖名或表名時不列該目錄)、分節與頁碼、目錄項目之樣式。目錄之內容與頁碼須再交Word更新。
  *
- * 分節(pageNumbers為true)：第1個標題前有內容(含文字或圖片之段落、表格)者視為有封面，分為封面(無頁首頁尾與頁碼)、前置章節與目錄(大寫羅馬數字自I起)、正文(自1起)共3節；無封面者不建封面節，分為2節，以免多出空白首頁。
+ * 分節(pageNumbers為true)：第1個標題前有內容(含文字或圖片之段落、表格)者視為有封面，分為封面(無頁首頁尾與頁碼)、前置章節與目錄(大寫羅馬數字自I起)、正文(阿拉伯數字自1起，不沿用模板所設之頁碼格式)共3節；無封面者不建封面節，分為2節，以免多出空白首頁。
  * 模板之「首頁不同」(titlePg)於有預設(default)之頁首頁尾時自正文節移除，使正文首頁顯示頁碼1；模板之header或footer樣式畫框線或底色者，另給封面節不畫任何東西之頁首頁尾，免得Word自行補上之部件使封面出現橫線。
  *
- * 圖名、表名以段首「標籤＋編號＋空白」判斷；段首為標籤與編號但其後非空白者(如「圖1：名稱」)不視為圖名表名，以warns提示筆數與前3例。目錄項目之字型沿用正文第1個標題之文字段字型，查無則沿用模板預設。
+ * 圖名、表名以段首「標籤＋編號＋空白」判斷；段首為標籤與編號但其後非空白者(如「圖1：名稱」)與編號為全形數字者不視為圖名表名，以warns提示筆數與前3例。編號有前導零者以同位數之格式換成欄位，更新後維持原樣。有前置章節，或有在正文之前之圖名表名時，三目錄以書籤限定於正文。目錄項目之字型沿用正文第1個標題之文字段字型，查無則沿用模板預設。
  *
  * 前提不符時拋錯(不產出錯誤之目錄)：含文字方塊、已有目錄欄位、分節不只1個(pageNumbers為true時)、圖名或表名之編號未依文件順序自1連續、編號所在之文字段含文字以外之元素、headStyles指定之既有樣式非粗體。
  *
@@ -402,7 +404,7 @@ function prepDocxToc(u8, opt = {}) {
         }
         else {
             id = `WMdTocHead${lv - l0 + 1}`
-            sty = sty.replace('</w:styles>', `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="${esc(name)}"/>${si.defId ? `<w:basedOn w:val="${si.defId}"/><w:next w:val="${si.defId}"/>` : ''}<w:qFormat/><w:rPr><w:b/><w:bCs/></w:rPr></w:style></w:styles>`)
+            sty = insBefore(sty, '</w:styles>', `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="${esc(name)}"/>${si.defId ? `<w:basedOn w:val="${si.defId}"/><w:next w:val="${si.defId}"/>` : ''}<w:qFormat/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>`)
         }
         idHead[lv] = id
     }
@@ -435,15 +437,16 @@ function prepDocxToc(u8, opt = {}) {
     let idTitle = si.idOf(o.titleStyle)
     if (!idTitle) {
         idTitle = 'WMdTocTitle'
-        sty = sty.replace('</w:styles>', `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${idTitle}"><w:name w:val="${esc(o.titleStyle)}"/>${si.defId ? `<w:basedOn w:val="${si.defId}"/>` : ''}<w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style></w:styles>`)
+        sty = insBefore(sty, '</w:styles>', `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${idTitle}"><w:name w:val="${esc(o.titleStyle)}"/>${si.defId ? `<w:basedOn w:val="${si.defId}"/>` : ''}<w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>`)
         if (o.titleStyleGiven) {
             //使用預設名稱(本套件所附模板之樣式)而模板無此樣式屬常態, 僅於呼叫端指定時提示
             warns.push(`the template has no paragraph style named "${o.titleStyle}", a centered bold style is created for the TOC titles`)
         }
     }
+    //bookmark: 限定三目錄只收正文之書籤; 有前置章節, 或有不列入預期清單之圖名表名(在正文之前, 如封面內之表名)時才加, 否則 Word 會把正文之前者一併收入目錄
     let bookmark = ''
     let bmId = 0
-    if (front.length > 0) {
+    if (front.length > 0 || capsBody.length !== caps.length) {
         //書籤名不以 _Toc 開頭(Word 更新目錄時會自行管理 _Toc 開頭之書籤)
         bookmark = '_WMdTocBody'
         let ids = [...doc.matchAll(/<w:bookmarkStart\b[^>]*w:id="(\d+)"/g)].map((m) => Number(m[1]))
@@ -497,20 +500,17 @@ function prepDocxToc(u8, opt = {}) {
         if (/w:type="default"/.test(refs)) {
             inner3 = inner3.replace(/<w:titlePg\b[^>]*\/>/, '')
         }
-        if (/<w:pgNumType\b/.test(inner3)) {
-            inner3 = inner3.replace(/<w:pgNumType\b([^>]*?)\/>/, (x, a) => `<w:pgNumType${/w:start=/.test(a) ? a.replace(/w:start="\d+"/, 'w:start="1"') : `${a} w:start="1"`}/>`)
-        }
-        else {
-            inner3 = inner3.replace(/(<w:pgMar\b[^>]*\/>)/, '$1<w:pgNumType w:start="1"/>')
-        }
-        sectFinalNew = sectFinalOld.replace(inner, inner3)
+        //正文節之頁碼一律為阿拉伯數字自 1 起: 模板所設之頁碼格式(如小寫羅馬數字)係為原本不分節之文件而設, 沿用者正文與目錄之頁碼皆成為羅馬數字
+        let numBody = '<w:pgNumType w:start="1"/>'
+        inner3 = /<w:pgNumType\b/.test(inner3) ? inner3.replace(/<w:pgNumType\b[^>]*\/>/, numBody) : inner3.replace(/<w:pgMar\b[^>]*\/>/, (x) => x + numBody)
+        sectFinalNew = sectFinalOld.replace(inner, () => inner3)
         //目錄節之結束段落: 行高與字級 1 點, 免得最後一頁恰好滿頁時被擠到下一頁成為空白頁
         block += `<w:p><w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr>${sect2}</w:pPr></w:p>`
         if (hasCover) {
             //封面之結束: 第 1 個標題前之段落帶封面節之分節設定(不另加段落, 免得封面滿頁時多出空白頁); 其前不是段落時才另加 1 點高之段落
             let prev = tops.filter((p) => p.end <= h0.start).pop()
             if (prev && doc.slice(prev.end, h0.start).trim() === '') {
-                addEdit(prev, (x) => (/^<w:p\b[^>]*\/>$/.test(x) ? x.replace(/\/>$/, `><w:pPr>${sect1}</w:pPr></w:p>`) : /^<w:p\b[^>]*>\s*<w:pPr>/.test(x) ? x.replace('</w:pPr>', `${sect1}</w:pPr>`) : x.replace(/^(<w:p\b[^>]*>)/, `$1<w:pPr>${sect1}</w:pPr>`)))
+                addEdit(prev, (x) => editPPr(x, (inn) => inn + sect1))
             }
             else {
                 addPre(h0, `<w:p><w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr>${sect1}</w:pPr></w:p>`)
@@ -522,10 +522,10 @@ function prepDocxToc(u8, opt = {}) {
             addEdit(bodyFirst, dropLeadBreak)
         }
     }
-    //正文第 1 個標題之前插入三目錄(有前置章節時另以書籤限定目錄只收正文)
+    //正文第 1 個標題之前插入三目錄(須限定只收正文時另加書籤)
     addPre(bodyFirst, block + (bookmark ? `<w:bookmarkStart w:id="${bmId}" w:name="${bookmark}"/>` : ''))
 
-    //套用(由後往前, 位置不受前段改寫影響)
+    //套用(書籤結尾與最後分節設定皆在各段落之後, 不影響各段落之位置)
     if (bookmark) {
         let iEnd = iSect >= 0 ? iSect : doc.lastIndexOf('<w:sectPr')
         doc = doc.slice(0, iEnd) + `<w:bookmarkEnd w:id="${bmId}"/>` + doc.slice(iEnd)
@@ -560,7 +560,7 @@ function prepDocxToc(u8, opt = {}) {
         id = id || idNew
         let xml = `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${esc(name)}"/>${si.defId ? `<w:basedOn w:val="${si.defId}"/><w:next w:val="${si.defId}"/>` : ''}<w:uiPriority w:val="${ui}"/><w:unhideWhenUsed/><w:pPr>${pPr}</w:pPr><w:rPr>${rPr}</w:rPr></w:style>`
         let re = new RegExp(`<w:style\\b[^>]*w:styleId="${escRe(id)}"[^>]*>[\\s\\S]*?</w:style>`)
-        sty = re.test(sty) ? sty.replace(re, xml) : sty.replace('</w:styles>', `${xml}</w:styles>`)
+        sty = re.test(sty) ? sty.replace(re, () => xml) : insBefore(sty, '</w:styles>', xml)
     }
     for (let lv = l0; lv <= l1; lv++) {
         let k = lv - l0

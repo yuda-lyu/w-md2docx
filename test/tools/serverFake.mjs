@@ -21,6 +21,9 @@ async function childMain(body) {
         if (v instanceof Error) {
             return { isErr: true, message: v.message, stack: v.stack }
         }
+        if (v !== null && typeof v === 'object' && v.err instanceof Error) {
+            return { ...v, err: plain(v.err) } //logDetail為true時關卡所輸出之摘要, 原錯誤在其err
+        }
         return v === undefined ? '(undefined)' : v
     }
 

@@ -164,6 +164,16 @@ describe('cvMdTo', function() {
         assert.strict.equal(/max-width:\s*123px/.test(toHtml(r)), true)
     })
 
+    it('optMd2html內讀取拋錯之鍵視為未給, 其餘照常採用', async function() {
+        let optMd2html = { imgWidthMax: '321px' }
+        let thr = () => {
+            throw new Error('ZZECHO')
+        }
+        Object.defineProperty(optMd2html, 'zz', { enumerable: true, get: thr })
+        let r = await cvMdTo({ md: '![p](pics/a.svg)', out: 'html', assets: [{ path: 'pics/a.svg', base64: svgB64 }], optMd2html })
+        assert.strict.equal(/max-width:\s*321px/.test(toHtml(r)), true)
+    })
+
     it('dirWork指定則作業夾建於其下; keepWork=true保留, false清除', async function() {
         let dirWork = path.resolve(fdTmp, 'work')
         await cvMdTo({ md: '# t', out: 'html', dirWork, keepWork: true })
@@ -347,10 +357,10 @@ describe('cvMdTo opt.imgFdLimit', function() {
         assert.strict.equal(fs.readdirSync(dirWork).filter((v) => v.startsWith('job_')).length, 0)
     })
 
-    it('給了而非true、false或非空字串即reject且不建作業夾', async function() {
+    it('給了而非true、false或有效之路徑字串(含NUL者無效)即reject且不建作業夾', async function() {
         let dirNone = path.resolve(fdTmp, 'work-bad')
-        for (let v of [5, 0, '', '   ', {}, ['a']]) {
-            await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: dirNone, imgFdLimit: v }), (e) => e === 'invalid opt.imgFdLimit: must be true, false or a non-empty string', JSON.stringify(v))
+        for (let v of [5, 0, '', '   ', {}, ['a'], `a${String.fromCharCode(0)}b`]) {
+            await assert.rejects(cvMdTo({ md: '# t', out: 'html', dirWork: dirNone, imgFdLimit: v }), (e) => e === 'invalid opt.imgFdLimit: must be true, false or a non-blank path string without NUL', JSON.stringify(v))
         }
         assert.strict.equal(fs.existsSync(dirNone), false)
     })

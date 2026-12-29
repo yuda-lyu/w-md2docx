@@ -81,7 +81,7 @@ describe('addDocxToc', function() {
         assert.strict.deepEqual(logs, ['[w-md2docx addDocxToc] invalid opt.timeoutMs: must be an integer of milliseconds from 1 to 2147483647, using default 1800000'])
     })
 
-    it('execPs: 路徑經環境變數原樣帶入(含空白、中文、引號與&^%!;,=\'`$), 執行後環境變數還原, 無.ps1落地', async function() {
+    it('execPs: 路徑經環境變數原樣帶入(含空白、中文、引號與&^%!;,=\'`$), 只給該次子程序而不改動process.env, 無.ps1落地', async function() {
         this.timeout(120000)
         let bq = String.fromCharCode(96)
         let pairs = [
@@ -90,15 +90,21 @@ describe('addDocxToc', function() {
             ['D:\\x\\q"uote.docx', `D:\\x\\a&b^c%PATH%!d;e,f=g'h${bq}i$j.docx`],
         ]
         let s0 = snapPs1()
-        process.env.W_MD2DOCX_DST = 'keep-me' //執行前已存在者, 結束後須還原為原值
+        process.env.W_MD2DOCX_DST = 'keep-me' //行程既有之同名者不變, 子程序內以該次所給者為準
         delete process.env.W_MD2DOCX_SRC
+        let chkEnv = () => assert.strict.deepEqual([process.env.W_MD2DOCX_SRC, process.env.W_MD2DOCX_DST], [undefined, 'keep-me'])
         try {
             for (let [a, b] of pairs) {
-                let out = await execPs(psProbe, { W_MD2DOCX_SRC: a, W_MD2DOCX_DST: b }, 60000)
+                let pm = execPs(psProbe, { W_MD2DOCX_SRC: a, W_MD2DOCX_DST: b }, 60000)
+                chkEnv() //執行期間
+                let out = await pm
                 assert.strict.equal(out.trim(), `[${a}][${b}]`)
-                assert.strict.equal(process.env.W_MD2DOCX_SRC, undefined)
-                assert.strict.equal(process.env.W_MD2DOCX_DST, 'keep-me')
+                chkEnv()
             }
+            //並行者各得其值(行程內另有一份本套件同時更新目錄時, 不處理到對方之檔)
+            let outs = await Promise.all(pairs.map(([a, b]) => execPs(psProbe, { W_MD2DOCX_SRC: a, W_MD2DOCX_DST: b }, 60000)))
+            assert.strict.deepEqual(outs.map((v) => v.trim()), pairs.map(([a, b]) => `[${a}][${b}]`))
+            chkEnv()
         }
         finally {
             delete process.env.W_MD2DOCX_DST
@@ -124,9 +130,9 @@ describe('addDocxToc', function() {
         assert.strict.equal(eThrow.includes('中文例外'), true, eThrow)
         assert.strict.equal(/CLIXML|<Objs/.test(eThrow), false, eThrow)
         let t0 = Date.now()
-        let eTimeout = await rej('Start-Sleep -Seconds 60', {}, 1500)
+        let eTimeout = await rej('Start-Sleep -Seconds 15', {}, 1500)
         assert.strict.equal(eTimeout.startsWith('timeout[1500ms]:'), true, eTimeout)
-        assert.strict.equal(Date.now() - t0 < 30000, true)
+        assert.strict.equal(Date.now() - t0 < 15000, true) //不等腳本自行結束
         assert.strict.equal(snapPs1(), s0)
     })
 

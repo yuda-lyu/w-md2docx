@@ -5,15 +5,16 @@
 ### R-AV-1 不以獨立腳本檔驅動 Word(Gitea #53,2026-11-02 由「隔離訊息」改為「不落地」)
 
 - 規則:`addDocxToc` 以 Windows PowerShell 5.1(`powershell.exe`,Windows 內建)經 COM 驅動 Word 更新欄位,腳本以 `-NoProfile -NonInteractive -EncodedCommand <UTF-16LE base64>` 帶於命令列,**不寫成任何腳本檔**(.ps1、.vbs、暫存腳本皆無);原因:獨立之 `updateDocxToc.vbs` 曾被 Microsoft Defender 以機器學習誤判為 `Trojan:Script/ObfusScript.A!ml`(任何程式一讀取即隔離),且 VBScript 已公告淘汰.
-  - 路徑不拼進腳本字串:由環境變數 `W_MD2DOCX_SRC`、`W_MD2DOCX_DST` 帶入(`execPs` 於呼叫期間暫設 `process.env`、落定後還原;`-EncodedCommand` 之後不可再接引數,實測會被拒);含空白、中文與 `&^%!;,='` `` ` `` `$"` 之路徑原樣通過.
+  - 路徑不拼進腳本字串:由環境變數 `W_MD2DOCX_SRC`、`W_MD2DOCX_DST` 帶入(`execPs` 以 wsemi `execProcess` 之 `opt.env` 逐次給,只作用於該次子行程;不寫 `process.env`〔2026-12-30 md1813〕:整個行程共用,行程內另有一份本套件或同時執行兩次者會互相覆蓋;`-EncodedCommand` 之後不可再接引數,實測會被拒);含空白、中文與 `&^%!;,='` `` ` `` `$"` 之路徑原樣通過.
   - 輸出格式、離開碼、訊息字頭與舊 vbs 相同:成功 `toc=<n> tof=<n> pages=<n>` + `ok`、離開碼 0;失敗 `error: <原因>`、離開碼 1,字頭 `cannot start Microsoft Word: `/`open failed: `/`update failed: `/`save failed: `(另存失敗時統計行在前);缺環境變數為用法錯誤、離開碼 2.原因文字之換行折為空格(舊 vbs 保留換行).
   - 各階段 try/catch 分段(對應 `On Error Resume Next` 與分段檢查);失敗先印錯誤、再關閉文件與 Word;`$word.Quit([ref]0)`、`$doc.Close([ref]0)` **須 `[ref]`**(實測 `Quit(0)` 擲「引數應該是 PSReference」,被收尾 `catch {}` 吞掉,WINWORD 每次殘留一個);`$ProgressPreference` 置首行(否則 stderr 被導向時先輸出 CLIXML 進度);stdout 設 UTF-8,`execProcess` 以 `codeCmd: 'auto'`(stdout UTF-8、stderr 系統字碼頁各自判定);`fromClixml` 還原未捕捉例外之 CLIXML.
   - src 與打包不含 .vbs/.ps1;腳本僅含 ASCII;編碼後命令列 5,384 字元(上限 32,767).
 - 盤點:Grep `cscript|wscript|\.vbs|\.ps1|powershell` `src/`(glob 加 `!**/*.vbs`);`ls src` 無 .vbs/.ps1.
-- 站點全集:`src/addDocxToc.mjs:26`(`psScript`)、`:97`(`execPs`)、`:126`(`runWord`)——全套件驅動 Word 之腳本僅此一處.測試資產 `test/tools/figurePages.vbs`(量測圖名頁碼,`imgFixture.mjs` 以 cscript 執行)為**另一個獨立 .vbs**,不在本規則範圍,見〈已知限制〉.
+- 盤點(環境變數):Grep `process\.env` `src/`,只有讀取(`rmApiClient.mjs` 之 `readEnv`),沒有寫入.
+- 站點全集:`src/addDocxToc.mjs` 之 `psScript`、`execPs`、`runWord`——全套件驅動 Word 之腳本僅此一處.測試資產 `test/tools/figurePages.vbs`(量測圖名頁碼,`imgFixture.mjs` 以 cscript 執行)為**另一個獨立 .vbs**,不在本規則範圍,見〈已知限制〉.
 - 判準:`src/` 無 .vbs/.ps1、原始碼不呼叫 cscript/wscript、`package.json` 不提 .vbs;執行前後系統暫存夾與套件目錄無新增 .ps1;成功與各階段失敗後無本次新啟動之 WINWORD.
-- 測試:`test/unit-addDocxToc.test.mjs`(腳本 ASCII/不含路徑/命令列長度、無腳本檔、`fromClixml`、`execPs` 環境變數原樣帶入與還原、離開碼/未捕捉例外/逾時、用法錯誤與 Word 無法啟動之字頭)、`test/unit-cvMdToDocx.test.mjs`(〈addDocxToc Word更新〉無 .ps1 落地與暫存檔清除〔md407 自 `unit-addDocxToc` 移入,R-TEST-1〕;〈Word更新腳本(PowerShell)〉真 Word:成功/open/update/save 各字頭與無 WINWORD 殘留;〈powershell.exe無法啟動〉;〈README之TOC節〉).
-- 不做/限制:受限語言模式(Constrained Language Mode,AppLocker/WDAC)下 `New-Object -ComObject` 被禁,無法以此法驅動 Word(模擬實測 `Cannot create type`);逾時時 `powershell.exe` 樹被結束而 COM 啟動之 WINWORD 不在其中,可能殘留(與舊 cscript 作法相同);`execProcess` 無 `env` 選項,故暫設 `process.env`(呼叫端須序列化,`addDocxToc` 經 `runExclusive`).
+- 測試:`test/unit-addDocxToc.test.mjs`(腳本 ASCII/不含路徑/命令列長度、無腳本檔、`fromClixml`、`execPs` 環境變數原樣帶入而 `process.env` 不變、離開碼/未捕捉例外/逾時、用法錯誤與 Word 無法啟動之字頭)、`test/unit-cvMdToDocx.test.mjs`(〈addDocxToc Word更新〉無 .ps1 落地與暫存檔清除〔md407 自 `unit-addDocxToc` 移入,R-TEST-1〕;〈Word更新腳本(PowerShell)〉真 Word:成功/open/update/save 各字頭與無 WINWORD 殘留;〈powershell.exe無法啟動〉;〈README之TOC節〉).
+- 不做/限制:受限語言模式(Constrained Language Mode,AppLocker/WDAC)下 `New-Object -ComObject` 被禁,無法以此法驅動 Word(模擬實測 `Cannot create type`);逾時時 `powershell.exe` 樹被結束而 COM 啟動之 WINWORD 不在其中,可能殘留(與舊 cscript 作法相同).
 - 作業守則:不再有須避讀之 .vbs;`test/tools/figurePages.vbs` 未動.
 
 ### R-TPL-1 隨套件附帶之模板與預設樣式名稱須中性,且經真 Word 驗證不被更名(Gitea #96,2026-11-07)
@@ -33,7 +34,17 @@
 
 - 規則(`src/docxToc.mjs`):
   1. `checkDocxToc` 對封面節之每一個 `headerReference`/`footerReference` 依**所指部件是否畫出東西**判定(`partDraws`:文字、刪除文字、欄位、圖形、物件、符號、表格、altChunk、mc:AlternateContent、oMath、直接格式之底線定位字元或空白、編號、段落框線、底色;段落屬性依直接格式 → 段落樣式鏈〔沿 basedOn 至多追 20 層祖先,同大綱階層之上限,防循環〕→ 文件預設),不以有無參照判定;部件查無、外部目標或無 r:id 者視為不符.Word 存檔時會自行替封面節補參照(實測:w-html2docx 內建模板轉出者 6 個參照,所指為空段落部件).
-  2. 正文節(最後分節)之 `titlePg` 於原分節有 `default` 之頁首或頁尾參照時移除(首頁不同原為封面而設);只有首頁專用者保留.
+  2. 正文節(最後分節)之 `titlePg` 於原分節有 `default` 之頁首或頁尾參照時移除(首頁不同原為封面而設);只有首頁專用者保留.正文節之 `w:pgNumType` 一律換成 `<w:pgNumType w:start="1"/>`,即頁碼為阿拉伯數字自 1 起,不沿用模板所設之格式(2026-12-30 md1813);`pageNumbers: false` 與未開 `toc` 者不動.
   3. 有封面、原分節有頁首頁尾參照、且 `header` 或 `footer` 樣式(含 basedOn、文件預設)畫框線/底色/編號時,`prepDocxToc` 給封面節 6 個參照指向兩個空白部件(`word/header_wmdcover.xml`、`footer_wmdcover.xml`,段落明示 nil 框線);其餘情形(含 `temp.docx`)不加任何部件,輸出逐位元組同改前.
 - 站點全集:`src/docxToc.mjs` 之 `styleInfo`(`chainOf`)、`pDraws`、`partDraws`、`relPart`、`addBlankHf`、`prepDocxToc`(pageNumbers 分支)、`checkDocxToc`(分節核對).
-- 測試:`test/unit-docxToc.test.mjs`〈封面節之頁首頁尾與首頁不同〉(部件各種畫法、樣式鏈、無法解析、titlePg、空白部件);`test/unit-cvMdToDocx.test.mjs`〈封面無頁首頁尾與頁碼〉(真 Word+pdftotext 逐頁取字:內建模板、內建模板 header 樣式框線、titlePg、奇偶頁、無頁首頁尾;衍生模板以 `test/tools/hfFixture.mjs`,版面以 `test/tools/wordPdf.mjs`).
+- 測試:`test/unit-docxToc.test.mjs`〈封面節之頁首頁尾與首頁不同〉(部件各種畫法、樣式鏈、無法解析、titlePg、空白部件);`test/unit-cvMdToDocx.test.mjs`〈封面無頁首頁尾與頁碼〉(真 Word+pdftotext 逐頁取字:內建模板、內建模板 header 樣式框線、titlePg、奇偶頁、無頁首頁尾;衍生模板以 `test/tools/hfFixture.mjs`,版面以 `test/tools/wordPdf.mjs`).正文頁碼格式:`unit-docxToc`〈模板之頁碼格式非阿拉伯數字者…〉.
+
+### R-TOC-1 三個目錄之範圍,與圖名表名編號之格式(2026-12-30,md1813)
+
+- 規則:
+  1. 文件內有任何不列入預期清單之圖名表名(在正文第一個標題之前者,如封面內之表名)或有前置章節時,章節、圖、表三個目錄欄位皆以書籤 `_WMdTocBody` 限定於正文;判準為「文件內之圖名表名數與正文內者不同」,不以有無前置章節判斷.why:欄位未限定時,Word 會把正文之前者一併收入,更新後之核對即失敗而整份不產出.
+  2. 圖名表名之編號換成 `SEQ` 欄位時,編號有前導零者(`圖01`)格式為 `\# "00"`(零之個數即原編號之位數),其餘為 `\* ARABIC`;why:一律用 `\* ARABIC` 者更新後成為 `圖1`,與原文不同.
+  3. 編號為全形數字、或其後非空白者不視為圖名表名,列入 `warns` 之提示,不得不提示即略過.
+- 既有前提不變:同一標籤之編號於整份文件(含正文之前者)須自 1 起連續.
+- 站點全集:`src/docxToc.mjs` 之 `prepDocxToc`(`bookmark`)、`toSeq`;`src/docxKeep.mjs` 之 `findCaptions`、`warnCapsLike`(`keepCaption` 與 `toc` 共用).
+- 測試:`unit-docxToc`〈封面有圖名或表名而無前置章節…〉〈編號有前導零者…〉〈編號為全形數字者…〉;`unit-docxKeep`(全形數字之提示);`unit-cvMdToDocx`〈封面有表名而無前置章節: …〉(真 Word:表目錄只收正文之表名、`圖01` 更新後維持原樣).

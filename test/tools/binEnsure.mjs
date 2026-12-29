@@ -31,10 +31,6 @@ let BIN_NAME = 'htmlToDocx.exe'
 let BIN_TOTAL_MS = 600000
 
 
-//BIN_PARALLEL_FACTOR: 並行之取得時限倍數. 並行時等候者最壞情形: 先等他方一個預算, 他方失敗(逾其上限)才自行取得再一個預算, 故首次取得之時限取約兩倍預算(規格 E5-3)
-let BIN_PARALLEL_FACTOR = 2
-
-
 //getHtml2docxRoot: w-html2docx 之套件根(其 bin/manifest.json 所屬之套件; 與 w-html2docx 之 src/ensureBins.mjs 傳給 fsEnsureBins 之 pkgRoot 同一處)
 function getHtml2docxRoot() {
     return path.dirname(createRequire(import.meta.url).resolve('w-html2docx/package.json'))
@@ -44,9 +40,9 @@ function getHtml2docxRoot() {
 /**
  * 求取得 htmlToDocx.exe 之預算(毫秒), 即 wsemi 之 fsEnsureBinsBudget 對 w-html2docx 之 bin/manifest.json 與 names=BIN_NAME 之值(同為鎖之持有上限與等候上限)
  *
- * 選項之意義與預設同 getBin(totalMs 預設 BIN_TOTAL_MS, 未給 mirror、offline 時讀環境變數 W_BIN_MIRROR、W_BIN_OFFLINE); 與 getBin 給同一組選項者, 其值即該次取得之預算
+ * 選項之意義與預設同 getBin(totalMs 預設 BIN_TOTAL_MS, 未給 mirror、offline 時讀環境變數 W_BIN_MIRROR、W_BIN_OFFLINE); 與 getBin 給同一組選項者, 其值即該次取得之預算; 另給 concurrent: true 者為並行取得(他行程正取得同一檔)時之最壞預算
  *
- * @param {Object} [opt={}] 輸入設定物件, 交 fsEnsureBinsBudget(mirror、offline、totalMs 等); names、pkgRoot 固定
+ * @param {Object} [opt={}] 輸入設定物件, 交 fsEnsureBinsBudget(mirror、offline、totalMs、concurrent 等); names、pkgRoot 固定
  * @returns {Number} 回傳預算毫秒數
  */
 function binBudgetMs(opt = {}) {
@@ -58,10 +54,10 @@ function binBudgetMs(opt = {}) {
 }
 
 
-//BIN_ENSURE_TIMEOUT_MS: before 之 mocha 時限(毫秒) = BIN_PARALLEL_FACTOR(2) × 取得預算 + 60 秒(事件回調與一行紀錄之餘裕);
+//BIN_ENSURE_TIMEOUT_MS: before 之 mocha 時限(毫秒) = 並行取得之最壞預算(fsEnsureBinsBudget 之 concurrent: true: 等候者先等他方, 他方失敗才自行取得; 規格 E5-3, 本檔不自乘倍數) + 60 秒(事件回調與一行紀錄之餘裕);
 //  預設 mocha --timeout 180000 短於下載預算, 故呼叫 ensureHtmlToDocxBin() 之 before 須自給 this.timeout(BIN_ENSURE_TIMEOUT_MS);
 //  預算隨環境有無 W_BIN_MIRROR 而異, 由 fsEnsureBinsBudget 讀取(env 為行程啟動時之值, 本檔載入時求得)
-let BIN_ENSURE_TIMEOUT_MS = BIN_PARALLEL_FACTOR * binBudgetMs() + 60000
+let BIN_ENSURE_TIMEOUT_MS = binBudgetMs({ concurrent: true }) + 60000
 
 
 //本行程之取得(記憶): 同一行程內多個 describe 呼叫只取得一次; 失敗不記憶, 下次呼叫重取

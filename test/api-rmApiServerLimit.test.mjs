@@ -60,7 +60,7 @@ describe('rmApiServer之上限與檔名', function() {
                 return { busy, logsBusy, health: { pending: health.pending, maxQueue: health.maxQueue, queue: health.queue }, work, nCall, status: rs.map((v) => v.status), pending: (await s.srv.getState()).pending, left: lsWork('') }
             }, { params: fs.readFileSync(fpDocx).toString('base64') })
             assert.deepEqual(r.busy, { status: 503, body: fail(msgBusy) })
-            assert.deepEqual(r.logsBusy, [['error', label, { kind: 'busy', reason: 'genFail', status: 503, route: 'POST /api/convert', errType: 'Error' }]])
+            assert.deepEqual(r.logsBusy, [['error', label, { kind: 'busy', reason: 'genFail', reasonCode: 'genFail', status: 503, route: 'POST /api/convert', errType: 'Error' }]])
             assert.deepEqual(r.work, { job: 2, tmpl: 0 })
             assert.deepEqual(r.health, { pending: 2, maxQueue: 1, queue: 3 }) //queue為整個行程之佇列, 含占住者
             assert.equal(r.nCall, 0)
@@ -143,7 +143,7 @@ describe('rmApiServer之上限與檔名', function() {
             })
             assert.deepEqual(r, {
                 res: { status: 503, body: fail(msgQueueTimeout) },
-                logsTimeout: [['error', label, { kind: 'queueTimeout', reason: 'genFail', status: 503, route: 'POST /api/convert', errType: 'Error' }]],
+                logsTimeout: [['error', label, { kind: 'queueTimeout', reason: 'genFail', reasonCode: 'genFail', status: 503, route: 'POST /api/convert', errType: 'Error' }]],
                 left: [],
                 nCall: 0,
                 pending: 0,

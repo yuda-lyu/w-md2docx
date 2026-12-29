@@ -208,7 +208,7 @@ describe('rmApiServer之關卡', function() {
                 let funs = []
                 let r = await run({ funLog: (...a) => funs.push(a) })
                 assert.deepEqual(r.logs, [], String(tk))
-                assert.deepEqual(funs, [[notice, {}]], String(tk))
+                assert.deepEqual(funs, [[notice, { reasonCode: 'noVerification' }]], String(tk))
             }
         })
 
@@ -361,7 +361,7 @@ describe('rmApiServer之關卡', function() {
 
         let raw = 'code[1]: failed at C:\\ZzSecretDir\\x.docx ref zz-secret-token end'
         let hasRaw = (v) => JSON.stringify(v).includes('ZzSecretDir')
-        let safeOf = (route) => ({ kind: 'html2docxFailed', reason: 'genFail', status: 500, route, errType: 'Error' })
+        let safeOf = (route) => ({ kind: 'html2docxFailed', reason: 'genFail', reasonCode: 'genFail', status: 500, route, errType: 'Error' })
         let routes = { convert: 'POST /api/convert', selftest: 'GET /api/selftest' }
 
         //runFail: 轉檔器以字串失敗時, 兩個路由各送一次; opts為各服務之設定, funLog給true者換成收集用函數
@@ -402,14 +402,15 @@ describe('rmApiServer之關卡', function() {
             }
         })
 
-        it('logDetail改印原錯誤; funLog收摘要與原錯誤且主控台沒有輸出; 原文中之權杖皆遮罩', function() {
+        it('logDetail之輸出另含原錯誤(err); funLog收摘要與原錯誤且主控台沒有輸出; 原文中之權杖皆遮罩', function() {
             let tk = 'zz-secret-token'
             let [rDetail, rFun, rDetailTk, rFunTk] = runFail('f2', [{ logDetail: true }, { funLog: true }, { logDetail: true, token: tk }, { funLog: true, token: tk }])
             for (let k of ['convert', 'selftest']) {
                 for (let r of [rDetail, rDetailTk]) {
                     assert.equal(r[k].logs.length, 1, k)
-                    let [method, text, err] = r[k].logs[0]
-                    assert.deepEqual([method, text, err.isErr], ['error', label, true], k)
+                    let [method, text, { err, ...info }, ...others] = r[k].logs[0]
+                    let { errType, ...safe } = safeOf(routes[k])
+                    assert.deepEqual([method, text, info, err.isErr, others.length], ['error', label, safe, true, 0], k)
                     assert.equal(hasRaw(err.message), true, k)
                 }
                 for (let r of [rFun, rFunTk]) {
@@ -420,7 +421,7 @@ describe('rmApiServer之關卡', function() {
                     assert.equal(hasRaw(err.message), true, k)
                 }
                 //對照: 未設token者原文照錄, 故下列之不含係遮罩所致
-                assert.equal(rDetail[k].logs[0][2].message.includes(tk), true, k)
+                assert.equal(rDetail[k].logs[0][2].err.message.includes(tk), true, k)
                 assert.equal(JSON.stringify(rDetailTk[k].logs).includes(tk), false, k)
                 assert.equal(JSON.stringify(rFunTk[k].funs).includes(tk), false, k)
             }
@@ -438,7 +439,7 @@ describe('rmApiServer之關卡', function() {
                 await withServer(name, {}, async ({ call }) => {
                     let { value, logs } = await withConsole(() => call('POST', '/api/convert', { ...json, ...auth }, JSON.stringify({ md: `# t\n\n${imgs}`, out: 'html' })))
                     is(value, 500, { missing, ...fail(msgAsset) }, name)
-                    assert.deepEqual(logs, [['error', label, { kind: 'assetMissing', reason: 'genFail', status: 500, route: routes.convert, errType: 'Error' }]], name)
+                    assert.deepEqual(logs, [['error', label, { kind: 'assetMissing', reason: 'genFail', reasonCode: 'genFail', status: 500, route: routes.convert, errType: 'Error' }]], name)
                 })
             }
         })
@@ -580,7 +581,7 @@ describe('rmApiServer之關卡', function() {
                 assert.equal(funs.length, 1)
                 let [text, safe, detail] = funs[0]
                 assert.equal(text, label)
-                assert.deepEqual(safe, { kind: 'convertFailed', reason: 'genFail', status: 500, route: routes.convert, errType: 'Error', errCode: 'ENOTDIR' })
+                assert.deepEqual(safe, { kind: 'convertFailed', reason: 'genFail', reasonCode: 'genFail', status: 500, route: routes.convert, errType: 'Error', errCode: 'ENOTDIR' })
                 assert.equal(detail instanceof Error, true)
                 assert.equal(detail.message.startsWith('ENOTDIR'), true, detail.message)
             })

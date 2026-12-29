@@ -94,7 +94,7 @@ describe('cvMdToDocx 輸入檢查(不需Word)', function() {
     })
 
     //md1080①: opt.imgFdLimit限定資源來源(true為md所在資料夾, 字串為該夾), 於讀圖與轉Word前reject; 未給、null、false不限定; optMd2html.imgFdLimit不得放寬
-    it('opt.imgFdLimit: 引用夾外資源即於md轉html階段reject(不啟動Word); 給了而非true、false或非空字串即reject', async function() {
+    it('opt.imgFdLimit: 引用夾外資源即於md轉html階段reject(不啟動Word); 給了而非true、false或有效之路徑字串即reject', async function() {
         let msg = 'Failed to convert md to html: 1 resource reference(s) are not allowed by opt.imgFdLimit'
         for (let v of [true, fdIn]) {
             await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), (e) => e === msg, String(v))
@@ -107,8 +107,8 @@ describe('cvMdToDocx 輸入檢查(不需Word)', function() {
         for (let v of [undefined, null, false, fdTmpRoot]) {
             await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), isReach, String(v))
         }
-        for (let v of [5, '', '   ', {}, ['a']]) {
-            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), (e) => e === 'invalid opt.imgFdLimit: must be true, false or a non-empty string', JSON.stringify(v))
+        for (let v of [5, '', '   ', {}, ['a'], `a${String.fromCharCode(0)}b`]) {
+            await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { imgFdLimit: v }), (e) => e === 'invalid opt.imgFdLimit: must be true, false or a non-blank path string without NUL', JSON.stringify(v))
         }
         assert.strict.equal(fs.existsSync(fpOutMiss), false)
     })
@@ -595,6 +595,35 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
         }
     })
 
+    //封面(第1個標題之前)之表名不計入目錄, 沒有前置章節者亦然; 編號有前導零者, 更新後仍顯示原編號
+    it('封面有表名而無前置章節: 表目錄只收正文之表名; 圖名表名之編號有前導零者(圖01)更新後維持原樣', async function() {
+        if (!hasWord()) {
+            this.skip()
+        }
+        this.timeout(180000)
+        let { cover, capFig, capTab, table, heading, body } = parts
+        let fp = path.resolve(fdTmp, 'cover-cap.docx')
+        fs.writeFileSync(fp, buildDocx([
+            cover(),
+            capTab('表01 版本紀錄'),
+            table('封面表格'),
+            heading('第一章 緒論', 0, { pb: true }),
+            body('內容。'),
+            capFig('圖01 架構'),
+            capTab('表02 參數一覽'),
+            table(),
+            heading('第二章 方法', 0, { pb: true }),
+            capFig('圖02 流程'),
+            capTab('表03 結果'),
+            table(),
+        ].join('')))
+        let r = await addDocxToc(fp)
+        assert.strict.deepEqual([r.toc, r.fig, r.tab, r.cover], [2, 2, 2, true])
+        let ts = listParas(readPart(new Uint8Array(fs.readFileSync(fp)), 'word/document.xml')).map((p) => p.text)
+        let at = (t) => ts.filter((v) => v.startsWith(t)).length
+        assert.strict.deepEqual(['表01 版本紀錄', '圖01 架構', '圖02 流程', '表02 參數一覽', '表03 結果'].map(at), [1, 2, 2, 2, 2]) //正文與目錄各一, 封面之表名只有封面一處
+    })
+
     //MD-D3(MD22) 接線: opt.timeoutMs 交給 Word 更新; 逾時由 execProcess 結束 powershell.exe, 1 毫秒時腳本尚未啟動 Word
     it('timeoutMs接線: 1毫秒即以逾時reject, 原檔不變、暫存檔清除、未啟動Word', async function() {
         this.timeout(60000)
@@ -925,6 +954,22 @@ describe('cvMdToDocx 圖片內嵌於docx(需Windows+Microsoft Word)', function()
         assert.strict.equal(scanS.media.filter((v) => /\.png$/i.test(v)).length >= 1, true)
     })
 
+    //規則帳本 R-IMG-5
+    it('以data:網址給之svg: 照常轉檔, 圖內嵌於docx且media含svg與其點陣預覽, 顯示尺寸同svg所載', async function() {
+        this.timeout(300000)
+        let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#0a7"/></svg>'
+        let fpMdD = path.resolve(fd, 'svg-data.md')
+        fs.writeFileSync(fpMdD, `# data:之svg\n\n<img src="data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}" alt="甲">\n`, 'utf8')
+        let r = await cvMdToDocx(fpMdD, path.resolve(fd, 'svg-data.docx'), { fpInTemp })
+        let s = scanDocx(r.fpOutDocx)
+        assert.strict.equal(s.pics.length, 1)
+        assert.strict.equal(s.pics[0].embed !== '', true)
+        assert.strict.deepEqual([s.pics[0].cx, s.pics[0].cy], [1143000, 571500])
+        assert.strict.equal(s.nExternalImg, 0)
+        assert.strict.equal(s.media.filter((v) => /\.svg$/i.test(v)).length, 1)
+        assert.strict.equal(s.media.filter((v) => /\.png$/i.test(v)).length, 1)
+    })
+
     it('與過去之base64方案同輪雙產比對: 圖數與順序相同, 顯示尺寸差<=0.5點(帶96 dpi之小圖、大於版心之圖、svg)', async function() {
         this.timeout(600000)
         scanPb64 = scanDocx(await convBase64(fpMdP, 'png-b64'))
@@ -1214,7 +1259,7 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.equal(res.r.sizeDocx, fs.statSync(res.fpDocx).size)
     })
 
-    it('添加目錄失敗(前提不符)時刪除本次產出之docx並reject', function() {
+    it('添加目錄失敗(前提不符)時不產出docx而reject', function() {
         this.timeout(180000)
         let res = conv(fpWord, 'badstyle', { toc: { headStyles: ['報告目錄標題'] } })
         assert.strict.equal(res.r, null)
@@ -1222,7 +1267,7 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.equal(res.exists, false)
     })
 
-    it('無Word時: Word更新失敗之原因可讀, 刪除本次產出之docx並reject', function() {
+    it('無Word時: Word更新失敗之原因可讀, 不產出docx而reject', function() {
         this.timeout(180000)
         if (hasWord()) {
             console.log('[unit-cvMdToDocx] Microsoft Word is available, the no-Word failure path is covered by the real conversion tests')
@@ -1235,13 +1280,13 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.equal(res.exists, false)
     })
 
-    it('powershell.exe無法啟動(PATH不含)時: Word更新失敗之原因為spawn[…], 刪除本次產出之docx並reject, 不嘗試其他腳本檔', function() {
+    it('powershell.exe無法啟動(PATH不含)時: Word更新失敗之原因為spawn[…], 不產出docx而reject, 不嘗試其他腳本檔', function() {
         this.timeout(180000)
         //PATH 清空使 powershell.exe 找不到(node 本身以絕對路徑啟動); Windows 之環境變數名稱不分大小寫, 兩種寫法皆清
         let res = conv(fpWord, 'nops', { toc: true }, { PATH: '', Path: '' })
         assert.strict.equal(res.r, null)
         assert.strict.equal(/^Failed to add the TOC: Word failed to update the fields: spawn\[[A-Z]+\]:/.test(String(res.err)), true, String(res.err))
-        assert.strict.equal(res.exists, false) //已產出之docx缺所要求之目錄, 刪除後才reject
+        assert.strict.equal(res.exists, false)
     })
 
     it('README之TOC節: 述明以PowerShell 5.1經COM驅動Word、腳本不落地, 不再提updateDocxToc.vbs與cscript', function() {
@@ -1295,7 +1340,7 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.deepEqual([res.r.keepCaption.changed, res.r.keepCaption.keepNext], [true, 2])
     })
 
-    it('keepCaption處理失敗(非docx)時刪除本次產出之docx並reject', function() {
+    it('keepCaption處理失敗(非docx)時不產出docx而reject', function() {
         this.timeout(180000)
         let res = conv(fpNotDocx, 'kbad', { keepCaption: true })
         assert.strict.equal(res.r, null)
@@ -1379,7 +1424,7 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         }
     })
 
-    it('keepCaption: 轉出之docx超過2 GiB(fs.readFileSync上限)時, 讀檔前以指出原因之訊息reject並刪除該docx, 行程不中止', function() {
+    it('keepCaption: 轉出之docx超過2 GiB(fs.readFileSync上限)時, 讀檔前以指出原因之訊息reject且不產出docx, 行程不中止', function() {
         this.timeout(180000)
         let res = runWithFakeHtml2docx(script, {
             size: 2 ** 31, //稀疏檔, 不實寫
@@ -1395,7 +1440,7 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.equal(res.exists, false)
     })
 
-    it('toc: 轉出之docx超過2 GiB(fs.readFileSync上限)時, 讀檔前以指出原因之訊息reject並刪除該docx, 行程不中止', function() {
+    it('toc: 轉出之docx超過2 GiB(fs.readFileSync上限)時, 讀檔前以指出原因之訊息reject且不產出docx, 行程不中止', function() {
         this.timeout(180000)
         let res = runWithFakeHtml2docx(script, {
             size: 2 ** 31, //稀疏檔, 不實寫

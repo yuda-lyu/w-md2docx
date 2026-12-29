@@ -1,7 +1,10 @@
 import assert from 'assert'
-import { normLabels, isPicPara, isBrkBefore, isBrkAfter, prepDocxKeep } from '../src/docxKeep.mjs'
+import { normLabels, isPicPara, isBrkBefore, isBrkAfter, warnCapsLike, addKeepLines, addKeepNext, prepDocxKeep } from '../src/docxKeep.mjs'
 import { prepDocxToc } from '../src/docxToc.mjs'
+import { editPPr, scanParas, createEdits } from '../src/docxXml.mjs'
 import { parts, buildDocx, getSectFinal, readPart, listParas, checkXml } from './tools/docxFixture.mjs'
+import { rndOf, rndBody } from './tools/docxRandom.mjs'
+import { parseXml, childOf, dropSets, textIn } from './tools/xmlTree.mjs'
 
 
 let { run, para, heading, body, pic, capFig, capTab, capTabPlain, blank, table, cover } = parts
@@ -258,7 +261,15 @@ describe('docxKeep', function() {
             let r = keep(cover() + pic() + capFig('圖1：系統架構'))
             assert.strict.equal(r.info.figs, 0)
             assert.strict.equal(r.info.changed, false)
-            assert.strict.deepEqual(r.info.warns, ['1 paragraph(s) start with a figure or table label and a number that is not followed by a space, so they are not treated as captions: 圖1：系統架構'])
+            assert.strict.deepEqual(r.info.warns, ['1 paragraph(s) start with a figure or table label and a number that is not followed by a space or has full-width digits, so they are not treated as captions: 圖1：系統架構'])
+        })
+
+        it('編號有前導零者(如圖01)為圖名; 編號為全形數字者不為圖名表名, 列入warns', function() {
+            let r = keep(cover() + pic() + capFig('圖01 系統架構'))
+            assert.strict.deepEqual([r.info.figs, r.info.keepNext, r.info.keepLines, r.info.warns], [1, 1, 1, []])
+            let r2 = keep(cover() + pic() + capFig('圖１ 系統架構') + capTabPlain('表 ２ 參數') + table())
+            assert.strict.deepEqual([r2.info.figs, r2.info.tabs, r2.info.changed], [0, 0, false])
+            assert.strict.deepEqual(r2.info.warns, ['2 paragraph(s) start with a figure or table label and a number that is not followed by a space or has full-width digits, so they are not treated as captions: 圖１ 系統架構; 表 ２ 參數'])
         })
 
         it('labels: 英文報告給Figure與Table', function() {
@@ -294,9 +305,70 @@ describe('docxKeep', function() {
 
         it('冪等: 處理兩次與處理一次相同', function() {
             let r1 = prepDocxKeep(buildDocx(cover() + pic() + blank() + capFig('圖1 系統架構') + capTabPlain('表1 參數') + table()))
+            assert.strict.deepEqual([r1.info.changed, r1.info.keepNext, r1.info.keepLines], [true, 3, 2]) //第一次確有改寫
             let r2 = prepDocxKeep(r1.u8)
             assert.strict.equal(r2.info.changed, false)
             assert.strict.equal(r2.u8, r1.u8)
+        })
+
+        it('warnCapsLike: 筆數為全部, 至多列前3例, 每例至多30字', function() {
+            let long = `圖9：${'長'.repeat(40)}`
+            let head = 'paragraph(s) start with a figure or table label and a number that is not followed by a space or has full-width digits, so they are not treated as captions:'
+            assert.strict.equal(warnCapsLike(['圖1：甲']), `1 ${head} 圖1：甲`)
+            assert.strict.equal(warnCapsLike([long, '表１ 乙', '圖3：丙', '圖4：丁']), `4 ${head} 圖9：${'長'.repeat(27)}; 表１ 乙; 圖3：丙`)
+        })
+
+        it('自閉合之空段落(<w:p/>、帶屬性者、只含自閉合w:pPr者)展開後才加設定: 設定位於該段落之w:pPr內', function() {
+            for (let [x, attrs] of [['<w:p/>', {}], ['<w:p w:rsidR="00A1B2C3"/>', { 'w:rsidR': '00A1B2C3' }], ['<w:p><w:pPr/></w:p>', {}], ['<w:p w:rsidR="00A1B2C3"><w:pPr /></w:p>', { 'w:rsidR': '00A1B2C3' }]]) {
+                let r = keep(cover() + pic() + x + capFig('圖1 系統架構'))
+                assert.strict.deepEqual([r.info.keepNext, r.info.keepLines], [2, 1], x)
+                let ps = childOf(parseXml(r.doc), 'w:body').children
+                assert.strict.deepEqual(ps.map((v) => v.name), ['w:p', 'w:p', 'w:p', 'w:p', 'w:p', 'w:sectPr'], x)
+                assert.strict.deepEqual(ps[3], { name: 'w:p', attrs, children: [{ name: 'w:pPr', attrs: {}, children: [{ name: 'w:keepNext', attrs: {}, children: [] }] }] }, x)
+            }
+        })
+
+        it('圖名之w:pPr為自閉合者, 設定寫入該w:pPr而不另加一個', function() {
+            let r = keep(cover() + `<w:p><w:pPr/>${run('圖1 系統架構')}</w:p>` + pic())
+            let p = childOf(parseXml(r.doc), 'w:body').children[2]
+            assert.strict.deepEqual(p.children.map((c) => c.name), ['w:pPr', 'w:r'])
+            assert.strict.deepEqual(p.children[0].children.map((c) => c.name), ['w:keepNext', 'w:keepLines'])
+        })
+
+        //與元素樹比對: 只多了與下段同頁、段落內不分頁, 其餘不變
+        it('隨機段落組合(空段落各形式、表格、書籤、文字方塊、圖片、圖名表名): 輸出可解析, 只多了應加之設定而其餘不變', function() {
+            let n = { next: 0, lines: 0, selfClosed: 0 }
+            for (let seed = 1; seed <= 300; seed++) {
+                let bodyXml = rndBody(rndOf(seed))
+                let u8 = buildDocx(bodyXml)
+                let r = prepDocxKeep(u8)
+                let doc0 = readPart(u8, 'word/document.xml')
+                let doc1 = readPart(r.u8, 'word/document.xml')
+                let t0 = parseXml(doc0)
+                let t1 = parseXml(doc1)
+                let tags = ['w:keepNext', 'w:keepLines']
+                assert.strict.equal(JSON.stringify(dropSets(t1, tags)) === JSON.stringify(dropSets(t0, tags)), true, `seed ${seed}: ${bodyXml.slice(0, 2000)}`)
+                assert.strict.deepEqual(checkXml(doc1), [], `seed ${seed}`)
+                let ps0 = childOf(t0, 'w:body').children
+                let ps1 = childOf(t1, 'w:body').children
+                let on = (p, tag) => p.name === 'w:p' && p.children.some((c) => c.name === 'w:pPr' && c.children.some((v) => v.name === tag))
+                let add = { 'w:keepNext': 0, 'w:keepLines': 0 }
+                ps1.forEach((p, i) => {
+                    for (let tag of tags) {
+                        if (on(p, tag) && !on(ps0[i], tag)) { //i 於兩者對應同一段落: 上方已比對元素樹相同
+                            add[tag]++
+                            let text = textIn(p)
+                            //段落內不分頁只加於圖名表名; 與下段同頁只加於圖片、圖名表名與其間之空段落
+                            assert.strict.equal(/^[圖表]\d+ /.test(text) || (tag === 'w:keepNext' && text === ''), true, `seed ${seed}: ${text}`)
+                            n.selfClosed += ps0[i].children.every((c) => c.name === 'w:pPr' && c.children.length === 0) ? 1 : 0
+                        }
+                    }
+                })
+                assert.strict.deepEqual([add['w:keepNext'], add['w:keepLines']], [r.info.keepNext, r.info.keepLines], `seed ${seed}`)
+                n.next += r.info.keepNext
+                n.lines += r.info.keepLines
+            }
+            assert.strict.equal(n.next > 100 && n.lines > 100 && n.selfClosed > 10, true, JSON.stringify(n)) //隨機資料確有走到各情形
         })
 
         it('非docx時拋錯', function() {
@@ -312,6 +384,75 @@ describe('docxKeep', function() {
             for (let r of rs) {
                 assert.strict.deepEqual(checkXml(r.doc), [])
             }
+        })
+
+    })
+
+    describe('段落屬性之改寫', function() {
+
+        it('addKeepNext、addKeepLines: 已為開者原樣回傳, 設為關者改為開(含非自閉合), 沒有者依子元素順序插入', function() {
+            let p = (x) => `<w:p>${x}<w:r><w:t>a</w:t></w:r></w:p>`
+            for (let v of ['<w:keepNext/>', '<w:keepNext w:val="1"/>', '<w:keepNext w:val="true"/>', '<w:keepNext w:val="on"/>']) {
+                assert.strict.equal(addKeepNext(p(`<w:pPr>${v}</w:pPr>`)), p(`<w:pPr>${v}</w:pPr>`))
+                let l = v.replace('keepNext', 'keepLines')
+                assert.strict.equal(addKeepLines(p(`<w:pPr>${l}</w:pPr>`)), p(`<w:pPr>${l}</w:pPr>`))
+            }
+            for (let v of ['<w:keepNext w:val="0"/>', '<w:keepNext w:val="false"/>', '<w:keepNext w:val="off"/>', '<w:keepNext w:val="0"></w:keepNext>']) {
+                assert.strict.equal(addKeepNext(p(`<w:pPr><w:pStyle w:val="a"/>${v}<w:jc w:val="center"/></w:pPr>`)), p('<w:pPr><w:pStyle w:val="a"/><w:keepNext/><w:jc w:val="center"/></w:pPr>'), v)
+                assert.strict.equal(addKeepLines(p(`<w:pPr>${v.replaceAll('keepNext', 'keepLines')}</w:pPr>`)), p('<w:pPr><w:keepLines/></w:pPr>'), v)
+            }
+            assert.strict.equal(addKeepNext(p('')), p('<w:pPr><w:keepNext/></w:pPr>'))
+            assert.strict.equal(addKeepNext(p('<w:pPr><w:pStyle w:val="a"/><w:keepLines/></w:pPr>')), p('<w:pPr><w:pStyle w:val="a"/><w:keepNext/><w:keepLines/></w:pPr>'))
+            assert.strict.equal(addKeepLines(p('<w:pPr><w:pStyle w:val="a"/><w:keepNext/><w:jc w:val="center"/></w:pPr>')), p('<w:pPr><w:pStyle w:val="a"/><w:keepNext/><w:keepLines/><w:jc w:val="center"/></w:pPr>'))
+            assert.strict.equal(addKeepLines(p('<w:pPr><w:jc w:val="center"/></w:pPr>')), p('<w:pPr><w:keepLines/><w:jc w:val="center"/></w:pPr>'))
+        })
+
+        it('editPPr: 傳入w:pPr之內容, 內容未變者原樣回傳, 非段落者原樣回傳', function() {
+            let seen = []
+            let same = (x) => {
+                seen.push(x)
+                return x
+            }
+            for (let x of ['<w:p/>', '<w:p w:rsidR="1"/>', '<w:p><w:pPr/></w:p>', '<w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p>', '<w:p><w:r/></w:p>']) {
+                assert.strict.equal(editPPr(x, same), x)
+            }
+            assert.strict.deepEqual(seen, ['', '', '', '<w:jc w:val="center"/>', ''])
+            assert.strict.equal(editPPr('<w:tbl/>', () => '<w:jc/>'), '<w:tbl/>')
+            assert.strict.equal(editPPr('<w:p><w:r/></w:p>', () => '$&$1'), '<w:p><w:pPr>$&$1</w:pPr><w:r/></w:p>')
+        })
+
+        it('editPPr: 只改寫w:pPr之內容, 其前之空白與其後之內容原樣保留', function() {
+            assert.strict.equal(editPPr('<w:p>\n  <w:pPr><w:b/></w:pPr>\n  <w:r/>\n</w:p>', (x) => `<w:a/>${x}`), '<w:p>\n  <w:pPr><w:a/><w:b/></w:pPr>\n  <w:r/>\n</w:p>')
+            assert.strict.equal(editPPr('<w:p>\n  <w:pPr/>\n</w:p>', () => '<w:a/>'), '<w:p>\n  <w:pPr><w:a/></w:pPr>\n</w:p>')
+        })
+
+        it('createEdits: 不論登錄先後, 結果與自後往前逐段改寫者逐字元相同', function() {
+            for (let seed = 1; seed <= 50; seed++) {
+                let rnd = rndOf(seed)
+                let doc = readPart(buildDocx(rndBody(rnd)), 'word/document.xml')
+                let ps = scanParas(doc).filter((p) => !p.inTbl)
+                let ops = []
+                for (let i = 0; i < 12; i++) {
+                    ops.push({ p: ps[Math.floor(rnd() * ps.length)], i, pre: rnd() < 0.4 })
+                }
+                let ed = createEdits()
+                for (let { p, i, pre } of ops) {
+                    if (pre) {
+                        ed.addPre(p, `<!--pre${i}-->`)
+                    }
+                    else {
+                        ed.addEdit(p, (x) => x.replace(/^<w:p\b/, (s) => `${s} e${i}="1"`))
+                    }
+                }
+                let ref = doc
+                for (let p of [...new Set(ops.map((o) => o.p))].sort((a, b) => b.start - a.start)) {
+                    let mine = ops.filter((o) => o.p === p)
+                    let x = mine.filter((o) => !o.pre).reduce((v, o) => v.replace(/^<w:p\b/, (s) => `${s} e${o.i}="1"`), p.xml)
+                    ref = ref.slice(0, p.start) + mine.filter((o) => o.pre).map((o) => `<!--pre${o.i}-->`).join('') + x + ref.slice(p.end)
+                }
+                assert.strict.equal(ed.apply(doc) === ref, true, `seed ${seed}`)
+            }
+            assert.strict.equal(createEdits().apply('<w:p/>'), '<w:p/>')
         })
 
     })

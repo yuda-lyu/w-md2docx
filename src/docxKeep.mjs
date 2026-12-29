@@ -2,7 +2,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { escRe, textOf, pPrOf, scanParas, createEdits, writeDocx } from './docxXml.mjs'
+import { escRe, textOf, editPPr, scanParas, createEdits, writeDocx } from './docxXml.mjs'
 
 
 //圖名、表名之預設標籤(中文報告)
@@ -98,7 +98,7 @@ function isPicPara(p) {
 /**
  * 找出圖名與表名
  *
- * 圖名、表名為段首「標籤＋編號＋空白」之段落(標籤與編號間可有空白)；段首為標籤與編號而其後非空白者(如「圖1：名稱」)不視為圖名表名，另行列出供提示。
+ * 圖名、表名為段首「標籤＋編號＋空白」之段落(標籤與編號間可有空白，編號為半形數字，可有前導零)；段首為標籤與編號而其後非空白者(如「圖1：名稱」)與編號為全形數字者不視為圖名表名，另行列出供提示。
  *
  * @param {Array} tops 輸入候選段落陣列(scanParas之元素，呼叫端須先排除表格內等不適用之段落)
  * @param {Object} labels 輸入標籤物件{fig,tab}
@@ -106,7 +106,7 @@ function isPicPara(p) {
  */
 function findCaptions(tops, labels) {
     let reCap = new RegExp(`^(${escRe(labels.fig)}|${escRe(labels.tab)})(\\s*)(\\d+)\\s`)
-    let reCapLike = new RegExp(`^(?:${escRe(labels.fig)}|${escRe(labels.tab)})\\s*\\d+`)
+    let reCapLike = new RegExp(`^(?:${escRe(labels.fig)}|${escRe(labels.tab)})\\s*[\\d０-９]`)
     let caps = []
     let capsLike = []
     for (let p of tops) {
@@ -132,7 +132,18 @@ function findCaptions(tops, labels) {
  * @returns {String} 回傳提示訊息字串(含筆數與前3例)
  */
 function warnCapsLike(capsLike) {
-    return `${capsLike.length} paragraph(s) start with a figure or table label and a number that is not followed by a space, so they are not treated as captions: ${capsLike.slice(0, 3).map((t) => t.slice(0, 30)).join('; ')}`
+    return `${capsLike.length} paragraph(s) start with a figure or table label and a number that is not followed by a space or has full-width digits, so they are not treated as captions: ${capsLike.slice(0, 3).map((t) => t.slice(0, 30)).join('; ')}`
+}
+
+
+//turnOn: 於w:pPr之內容inner將開關類元素w:<tag>設為開; 已為開者原樣回傳, 設為關者改為開, 沒有者置於reHead所比對之開頭元素之後(依pPr子元素順序)
+function turnOn(inner, tag, reHead) {
+    let m = inner.match(new RegExp(`<w:${tag}\\b([^>]*?)(?:/>|>\\s*</w:${tag}>)`))
+    if (m === null) {
+        return inner.replace(reHead, (x) => `${x}<w:${tag}/>`)
+    }
+    let v = (m[1].match(/w:val="([^"]*)"/) || [])[1]
+    return v === undefined || ['1', 'true', 'on'].includes(v) ? inner : inner.replace(m[0], () => `<w:${tag}/>`)
 }
 
 
@@ -145,17 +156,7 @@ function warnCapsLike(capsLike) {
  * @returns {String} 回傳段落XML字串
  */
 function addKeepLines(p) {
-    let pPr = pPrOf(p)
-    if (/<w:keepLines\/>|<w:keepLines w:val="(?:1|true|on)"\/>/.test(pPr)) {
-        return p
-    }
-    if (/<w:keepLines\b/.test(pPr)) {
-        return p.replace(/<w:keepLines\b[^>]*\/>/, '<w:keepLines/>')
-    }
-    if (pPr) {
-        return p.replace(/^(<w:p\b[^>]*>\s*<w:pPr>(?:<w:pStyle\b[^>]*\/>)?(?:<w:keepNext\b[^>]*\/>)?)/, '$1<w:keepLines/>')
-    }
-    return p.replace(/^(<w:p\b[^>]*>)/, '$1<w:pPr><w:keepLines/></w:pPr>')
+    return editPPr(p, (x) => turnOn(x, 'keepLines', /^(?:\s*<w:pStyle\b[^>]*\/>)?(?:\s*<w:keepNext\b[^>]*\/>)?/))
 }
 
 
@@ -168,17 +169,7 @@ function addKeepLines(p) {
  * @returns {String} 回傳段落XML字串
  */
 function addKeepNext(p) {
-    let pPr = pPrOf(p)
-    if (/<w:keepNext\/>|<w:keepNext w:val="(?:1|true|on)"\/>/.test(pPr)) {
-        return p
-    }
-    if (/<w:keepNext\b/.test(pPr)) {
-        return p.replace(/<w:keepNext\b[^>]*\/>/, '<w:keepNext/>')
-    }
-    if (pPr) {
-        return p.replace(/^(<w:p\b[^>]*>\s*<w:pPr>(?:<w:pStyle\b[^>]*\/>)?)/, '$1<w:keepNext/>')
-    }
-    return p.replace(/^(<w:p\b[^>]*>)/, '$1<w:pPr><w:keepNext/></w:pPr>')
+    return editPPr(p, (x) => turnOn(x, 'keepNext', /^(?:\s*<w:pStyle\b[^>]*\/>)?/))
 }
 
 
@@ -196,7 +187,7 @@ function addKeepNext(p) {
  * @returns {Array} 回傳須設與下段同頁之段落陣列(可能重複)
  */
 function planKeepNext(doc, paras, caps, isSkip = () => false) {
-    let reMarkLead = /^(?:\s|<w:bookmark(?:Start|End)\b[^>]*\/>)+/
+    let reTblAfter = /(?:\s|<w:bookmark(?:Start|End)\b[^>]*\/>)*(?=<w:tbl\b)/y //自lastIndex起比對, 不複製其後之整份文字
     let reMarkTail = /(?:\s|<w:bookmark(?:Start|End)\b[^>]*\/>)+$/
     let between = (a, b) => doc.slice(a, b).replace(/<w:bookmark(?:Start|End)\b[^>]*\/>/g, '').trim()
     let iOf = new Map(paras.map((p, i) => [p.start, i]))
@@ -222,9 +213,9 @@ function planKeepNext(doc, paras, caps, isSkip = () => false) {
 
     //tblAfter, tblBefore: 位置之後、之前越過空白與書籤為表格時回傳該表格之起點, 否則回傳-1
     let tblAfter = (pos) => {
-        let rest = doc.slice(pos)
-        let n = (rest.match(reMarkLead) || [''])[0].length
-        return /^<w:tbl\b/.test(rest.slice(n)) ? pos + n : -1
+        reTblAfter.lastIndex = pos
+        let m = reTblAfter.exec(doc)
+        return m === null ? -1 : pos + m[0].length
     }
     let tblBefore = (pos) => {
         let a = Math.max(0, pos - 4096)

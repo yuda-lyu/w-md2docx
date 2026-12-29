@@ -21,7 +21,7 @@ import {
     normTocReq,
     normKeepReq
 } from '../src/utils.mjs'
-import * as U from '../src/utils.mjs' //新增之具名匯出(normMd2htmlReq、normHtml2docxReq、genJobName、genFpTmpl、kindOfWorkName)以命名空間取得, 使改前之src仍可載入而只紅新案
+import * as U from '../src/utils.mjs' //新增之具名匯出(normMd2htmlReq、normHtml2docxReq、genJobName、genFpTmpl、kindOfWorkName、snapOpt、chkOutsApart)以命名空間取得, 使改前之src仍可載入而只紅新案
 import { BIN_ENSURE_TIMEOUT_MS, ensureHtmlToDocxBin } from './tools/binEnsure.mjs'
 import { withForeignBinLock } from './tools/foreignBinLock.mjs'
 
@@ -74,15 +74,102 @@ describe('utils', function() {
 
     })
 
-    //cvMdTo、cvMdToDocx之opt.imgFdLimit有效值: true、false、非全空白字串; 其餘(含未給)為無效(未給由呼叫端以預設false處理)
+    //cvMdTo、cvMdToDocx之opt.imgFdLimit有效值: true、false、非全空白且不含NUL之字串; 其餘(含未給)為無效(未給由呼叫端以預設false處理)
     describe('isImgFdLimit', function() {
 
-        it('true、false與非全空白字串為有效; 空字串、全空白、數值、null、undefined、陣列、物件為無效', function() {
+        it('true、false與非全空白字串為有效; 空字串、全空白、含NUL之字串、數值、null、undefined、陣列、物件為無效', function() {
             for (let v of [true, false, 'a', ' a ', './d', 'C:/x']) {
                 assert.strict.equal(U.isImgFdLimit(v), true, JSON.stringify(v))
             }
-            for (let v of ['', '   ', 0, 1, null, undefined, [], ['a'], {}]) {
+            for (let v of ['', '   ', `a${String.fromCharCode(0)}b`, 0, 1, null, undefined, [], ['a'], {}]) {
                 assert.strict.equal(U.isImgFdLimit(v), false, JSON.stringify(v))
+            }
+        })
+
+    })
+
+    //呼叫端設定物件之快照: 讀取拋錯之鍵視為未給, 其後呼叫端再改動亦不影響
+    describe('snapOpt', function() {
+
+        it('各自有且可列舉之鍵讀取一次; 讀取拋錯與值為undefined者略去, null保留; 回傳新物件且不改動輸入', function() {
+            let n = 0
+            let o = { a: 1, b: null, c: undefined, d: { x: 1 } }
+            let thr = () => {
+                throw new Error('ZZECHO')
+            }
+            Object.defineProperty(o, 'bad', { enumerable: true, get: thr })
+            Object.defineProperty(o, 'once', { enumerable: true, get: () => ++n })
+            Object.defineProperty(o, 'hid', { enumerable: false, value: 5 })
+            let r = U.snapOpt(o)
+            assert.strict.deepEqual(r, { a: 1, b: null, d: { x: 1 }, once: 1 })
+            assert.strict.equal(n, 1)
+            assert.strict.equal(r.d === o.d, true) //值不深拷貝(可含函數)
+            o.a = 9
+            assert.strict.equal(r.a, 1)
+        })
+
+        it('只取自有之鍵; 名為__proto__之自有鍵不改掉快照之原型', function() {
+            assert.strict.deepEqual(U.snapOpt(Object.create({ a: 1 })), {})
+            let r = U.snapOpt(JSON.parse('{"__proto__":{"zz":1},"k":2}'))
+            assert.strict.deepEqual([Object.keys(r), r.zz, Object.getPrototypeOf(r) === Object.prototype], [['k'], undefined, true])
+        })
+
+        it('非一般物件、列不出鍵者為空物件', function() {
+            let thr = () => {
+                throw new Error('ZZECHO')
+            }
+            let bad = new Proxy({}, { ownKeys: thr })
+            for (let v of [undefined, null, 'ab', 5, true, ['a'], () => 1, bad]) {
+                assert.strict.deepEqual(U.snapOpt(v), {})
+            }
+        })
+
+    })
+
+    //規則帳本 R-OUT-2
+    describe('chkOutsApart', function() {
+
+        let at = (k) => path.resolve(fdTmp, 'apart', k)
+        let io = (name, fp) => ({ name, fp })
+
+        before(function() {
+            fs.mkdirSync(at('sub'), { recursive: true })
+            fs.writeFileSync(at('a.md'), 'A')
+            fs.writeFileSync(at('b.docx'), 'B')
+            fs.linkSync(at('a.md'), at('hard.md'))
+        })
+
+        it('彼此與輸入皆不同者回空字串; 位置為空字串(未給)者不檢查; 不建立任何檔', function() {
+            let s0 = fs.readdirSync(at('.')).join()
+            assert.strict.equal(U.chkOutsApart([io('o1', at('new.docx')), io('o2', at('new.html'))], [io('i1', at('a.md')), io('i2', at('b.docx'))]), '')
+            assert.strict.equal(U.chkOutsApart([io('o1', ''), io('o2', '')], [io('i1', ''), io('i2', at('a.md'))]), '')
+            assert.strict.equal(U.chkOutsApart([], []), '')
+            assert.strict.equal(fs.readdirSync(at('.')).join(), s0)
+        })
+
+        it('任一輸出與任一輸入、或輸出彼此為同一檔(含大小寫、上層路徑、硬連結、尚不存在者)時回傳固定訊息, 不含路徑', function() {
+            let isWin = process.platform === 'win32'
+            for (let [outs, ins, msg] of [
+                [[io('o1', at('a.md'))], [io('i1', at('b.docx')), io('i2', at('a.md'))], 'invalid o1: must not be the same file as i2'],
+                [[io('o1', at('x')), io('o2', at('sub') + '/../a.md')], [io('i1', at('a.md'))], 'invalid o2: must not be the same file as i1'],
+                [[io('o1', at('hard.md'))], [io('i1', at('a.md'))], 'invalid o1: must not be the same file as i1'],
+                [[io('o1', at('new.x')), io('o2', at('new.x'))], [], 'invalid o1: must not be the same file as o2'],
+                ...(isWin ? [[[io('o1', at('A.MD'))], [io('i1', at('a.md'))], 'invalid o1: must not be the same file as i1'], [[io('o1', at('new.x')), io('o2', at('NEW.X'))], [], 'invalid o1: must not be the same file as o2']] : []),
+            ]) {
+                assert.strict.equal(U.chkOutsApart(outs, ins), msg)
+            }
+        })
+
+        it('實際位置判不出來者(指向處不存在之連結之內)不通過: 回傳固定訊息, 名稱為該輸出', function() {
+            fs.mkdirSync(at('gone'))
+            fs.symlinkSync(at('gone'), at('jn'), 'junction')
+            fs.rmdirSync(at('gone'))
+            try {
+                assert.strict.equal(U.chkOutsApart([io('o1', at('jn/x.docx'))], [io('i1', at('a.md'))]), 'invalid o1: must be a file or not exist')
+                assert.strict.equal(U.chkOutsApart([io('o1', ''), io('o2', at('jn/x.docx'))], [io('i1', ''), io('i2', at('a.md'))]), 'invalid o2: must be a file or not exist')
+            }
+            finally {
+                fs.rmdirSync(at('jn')) //只移除連結
             }
         })
 
@@ -717,8 +804,14 @@ describe('utils', function() {
             assert.strict.equal(toSafeName('...'), 'output')
         })
 
-        it('長度截至120', function() {
+        it('長度以碼位計而截至120: 補充平面之字元算1個且不切成半個, 由多個碼位組成之表情符號與組合字元逐碼位計', function() {
             assert.strict.equal(toSafeName('x'.repeat(200)).length, 120)
+            let face = String.fromCodePoint(0x1F600)
+            assert.strict.equal(toSafeName(face.repeat(130)), face.repeat(120))
+            let zwj = String.fromCodePoint(0x1F468, 0x200D, 0x1F469)
+            assert.strict.equal(toSafeName('a'.repeat(118) + zwj), 'a'.repeat(118) + String.fromCodePoint(0x1F468, 0x200D))
+            let accent = `e${String.fromCodePoint(0x301)}`
+            assert.strict.equal(toSafeName('a'.repeat(119) + accent), 'a'.repeat(119) + 'e')
         })
 
         it('去除開頭點號後再去空白; 副檔名前後之空白不影響其移除; 副檔名md、markdown、html、htm皆去除', function() {
@@ -727,8 +820,8 @@ describe('utils', function() {
             }
         })
 
-        //dspec: 一律得到Windows可用之檔名(保留裝置名、結尾點號、控制字元、切開之表情符號皆會使寫檔失敗)
-        it('保留裝置名前加底線; 結尾點號移除; 控制字元換為底線; 以字計長度而不切開表情符號', function() {
+        //dspec: 一律得到Windows可用之檔名(保留裝置名、結尾點號、控制字元、切成半個之補充平面字元皆會使寫檔失敗)
+        it('保留裝置名前加底線; 結尾點號移除; 控制字元換為底線; 長度以碼位計而不把單一碼位切成半個', function() {
             let bell = String.fromCharCode(7)
             let face = String.fromCodePoint(0x1F600)
             let cases = [
@@ -792,6 +885,33 @@ describe('utils', function() {
             assert.throws(() => resolveAssetPaths(fdTmp, '%2e%2e/x.png'), msgIn)
         })
 
+        //規則帳本 R-ASSET-1: 寫得出而其他程式開不了、刪不掉之名稱, 於寫檔前拒收
+        it('任一層名稱為Windows保留裝置名或以點、空格結尾者拋錯且訊息不回顯路徑(含編碼形式); 保留名帶副檔名、名稱中間之點與空格照收', function() {
+            let msgName = /^Error: invalid asset\.path: must not contain a name that is reserved on Windows or ends with a dot or space$/
+            for (let p of ['NUL', 'con', 'pics/NUL', 'NUL/a.png', 'COM1', 'a.', 'a./b.png', 'a /b.png', 'pics%20/b.png', 'pics/a%2e']) {
+                assert.throws(() => resolveAssetPaths(fdTmp, p), msgName, p)
+            }
+            for (let p of ['nul.png', 'NULL', 'a.b c.png', 'v1.0/a b.png', '.hid/a.png']) {
+                assert.strict.deepEqual(resolveAssetPaths(fdTmp, p), [path.resolve(fdTmp, p)], p)
+            }
+        })
+
+        it('名稱之限制不依執行平台: 於其他平台執行者亦拒收Windows保留裝置名', function() {
+            let desc = Object.getOwnPropertyDescriptor(process, 'platform')
+            let msg = ''
+            Object.defineProperty(process, 'platform', { ...desc, value: 'linux' })
+            try {
+                resolveAssetPaths(fdTmp, 'pics/NUL')
+            }
+            catch (err) {
+                msg = err.message
+            }
+            finally {
+                Object.defineProperty(process, 'platform', desc)
+            }
+            assert.strict.equal(msg, 'invalid asset.path: must not contain a name that is reserved on Windows or ends with a dot or space')
+        })
+
         it('同前綴兄弟資料夾不放行', function() {
             let dirJob = path.resolve(fdTmp, 'job_1')
             assert.throws(() => resolveAssetPaths(dirJob, '../job_1x/x.png'), msgIn)
@@ -829,6 +949,22 @@ describe('utils', function() {
             let dirJob = path.resolve(fdTmp, 'job_b64')
             assert.throws(() => writeAssets(dirJob, [{ path: 'ok.txt', base64: 'QUI=' }, { path: 'y.png', base64: '#bad' }]), /^Error: invalid assets\[1\]\.base64: must be a non-empty base64 string$/)
             assert.strict.equal(fs.existsSync(path.resolve(dirJob, 'ok.txt')), false) //全部檢查通過才寫檔, 不留半套
+        })
+
+        it('寫不出之資產(與另一資產之資料夾同名、同一路徑既為檔又為資料夾)以帶索引之固定訊息拋錯, 不含本機路徑', function() {
+            let b64 = 'QUI='
+            let dirJob = path.resolve(fdTmp, 'job_wf')
+            let msg = (i) => new RegExp(`^Error: invalid assets\\[${i}\\]\\.path: must be a path that can be written as a file$`)
+            assert.throws(() => writeAssets(dirJob, [{ path: 'd/a.png', base64: b64 }, { path: 'd', base64: b64 }]), msg(1))
+            assert.throws(() => writeAssets(dirJob, [{ path: 'f', base64: b64 }, { path: 'g', base64: b64 }, { path: 'f/a.png', base64: b64 }]), msg(2))
+        })
+
+        it('名稱為Windows保留裝置名或以點結尾者拋錯(帶索引), 全部資產皆不寫檔', function() {
+            let dirJob = path.resolve(fdTmp, 'job_wn')
+            for (let p of ['NUL', 'pics/a.']) {
+                assert.throws(() => writeAssets(dirJob, [{ path: 'ok.png', base64: 'QUI=' }, { path: p, base64: 'QUI=' }]), /^Error: invalid assets\[1\]\.path: must not contain a name that is reserved on Windows or ends with a dot or space$/, p)
+            }
+            assert.strict.equal(fs.existsSync(dirJob), false)
         })
 
         it('路徑穿越拋錯(帶索引)且不寫檔', function() {

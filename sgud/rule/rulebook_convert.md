@@ -6,14 +6,14 @@
 
 - 規則:`cvMdToDocx` 傳予 `WMd2html` 之 `imgConvertToBase64` 恆為 `false`,置於展開 `optMd2html` 之後,呼叫端不得覆寫;圖由 Word 讀檔,經 w-html2docx 斷開連結內嵌於 docx.`fpOutHtml` 為供 Word 之中介檔,不自足.
 - 盤點:Grep `imgConvertToBase64` `src/`.
-- 站點全集:`src/cvMdToDocx.mjs:142`(false,已套)、`src/cvMdTo.mjs:164`(true,回傳用,見 R-IMG-2,刻意相反).
+- 站點全集:`src/cvMdToDocx.mjs`(false,已套)、`src/cvMdTo.mjs` 之 html 分支(true,回傳用,見 R-IMG-2,刻意相反),各 1 處.例外:`data:` 之 SVG 於交予 Word 前改為檔案,見 R-IMG-5.
 - 判準:`WMd2html(` 之呼叫處恆明寫 `imgConvertToBase64`,且其值依該 html 之用途(供 Word → false;回傳給呼叫端 → true).
 - 測試:`test/unit-cvMdToDocxImg.test.mjs`(中介 html 無 `data:`、`optMd2html` 給 true 不得覆寫、`fpOutHtml` 與交予轉檔器者相同)、`test/unit-cvMdToDocx.test.mjs`〈圖片內嵌於docx〉(真 Word:`word/media` 圖數、`r:embed`、無 `TargetMode="External"`、原檔位元組與順序、與 base64 方案同輪雙產之顯示尺寸).
 
 ### R-IMG-2 `cvMdTo` 回傳之 html 恆自足
 
 - 規則:`out` 含 html 時以 `WMd2html`(`imgConvertToBase64: true`,不論 `optMd2html`)另行產製於轉 docx 之前;轉 docx 之中介 html 另存 `<name>.word.html`(除錯模式 `keepWork` 時保留).`both` 之 html 與 `html` 逐字相同.
-- 站點:`src/cvMdTo.mjs:164`(html)、`src/cvMdTo.mjs` 之 `cvMdToDocx(...fpOutHtml: <name>.word.html)`.
+- 站點:`src/cvMdTo.mjs` 之 html 分支與 `cvMdToDocx(...fpOutHtml: <name>.word.html)`.
 - 測試:`test/unit-cvMdTo.test.mjs`(`out=html` 與 `both` 自足、與 html 同輸入逐字相同、Word 階段之中介 html 為絕對路徑、`both` 圖片過大不呼叫轉檔器).
 
 ### R-IMG-3 缺圖訊息單一出口
@@ -21,35 +21,70 @@
 - 規則:w-md2html 缺圖 reject 之 `N image file(s) do not exist:` + 逐行絕對路徑,於 `cvMdTo`(內容 API,有工作夾)一律經 `transErrAsset` 轉為不含工作夾路徑之可行動訊息(單數 `the referenced file (x) does not exist, please make sure it is included in assets`、複數 `the referenced files (x, y) do not exist, please make sure they are included in assets`);缺圖路徑不全在工作夾內或非缺圖訊息則原樣;`cvMdToDocx`(檔案 API)原樣傳出絕對路徑.
 - 站點:`src/cvMdTo.mjs` 之 html 分支與 docx 分支(皆 `transErrAsset`);`src/utils.mjs` `transErrAsset`.
 - 測試:`test/unit-utils.test.mjs`〈transErrAsset〉、`test/unit-cvMdTo.test.mjs`(單/複數、docx/both/html 皆不呼叫轉檔器)、`test/unit-cvMdToDocxImg.test.mjs`(原樣絕對路徑)、`test/api-rmApiServer.test.mjs`(500 + 訊息).
-- `rmApiClient.cvMdTo` 之 `allowMissingAssets` 已於本輪移除(轉檔端對缺圖一律 reject,放行無意義).
+- `rmApiClient.cvMdTo` 之 `allowMissingAssets` 已移除(轉檔端對缺圖一律 reject,放行無意義).
 
-### R-OUT-1 寫到使用者所給位置之成品以同夾暫存檔加改名取代,不就地覆寫(2026-12-25)
+### R-IMG-4 用戶端夾帶之圖以轉檔端所用之解析器判讀,與轉檔時實際引用者一致(2026-12-30,md1813)
 
-- 規則:內容在記憶體者用 wsemi `fsWriteBufferAtomic`,內容為檔案者用 wsemi `fsCopyFileSafe`;寫到一半失敗或中斷時,原有之檔不變.兩函數不拋錯而回傳 `{ error }`,呼叫端一律檢查並轉為 reject,訊息不含路徑.不自寫暫存檔與改名,不以 `fs.promises.copyFile` 或 `fs.writeFile` 直接寫到使用者之檔.
-- 站點全集(2026-12-25):`src/cvMdToDocx.mjs` 之 `keepCaption` 寫回(`fsWriteBufferAtomic`)、`src/rmApiClient.mjs` 之 `writeOne`(`fsWriteBufferAtomic`)、`src/addDocxToc.mjs` 覆寫原檔(`fsCopyFileSafe`,原為 `retryBusy` 加 `fs.promises.copyFile`),皆已套.
-- 刻意不套:w-md2html、w-html2docx 直接產出之 html 與 docx(寫檔在下層套件);本套件自己之暫存檔(`addDocxToc` 交給 Word 之輸入檔、作業夾內之 md 與資產、服務端之暫存模板),名稱含亂數或在新建之作業夾內,不會取代既有之檔.
+- 規則:`rmApiClient` 之圖清單只由 `src/mdImgRefs.mjs` 之 `scanImgRefs(md)` 產生:以 w-md2html 所用之 `marked` 與其擴充(數學式、註腳)解析 md,取圖片節點與 html 之 `img` 標籤;程式碼、html 註解與數學式內之同形文字不算,角括號、參照式、標題內與無引號之寫法皆算.不以正規式掃描 md 原文.
+- 判定後之處置(`scanAssetPaths`、`readAssetsCore`):協定(至少 2 個字元)、協定相對、錨點不夾帶;**任一平台上算絕對路徑者(含以 `\` 開頭、`C:a.png`)不讀取、不夾帶**,原字串與 URL 解碼後之字串皆判,且先於任何檔案系統呼叫;查詢字串與錨點原樣保留(轉檔端亦不去除);`{title}` 於本機以 md 檔名、送出之路徑以服務端之檔名主體代入.
+- why:兩端判讀不一時,用戶端漏夾帶者於服務端才成為缺圖,多判者則使可轉換之 md 在本機即被拒;絕對路徑只以本機平台判定者,他平台寫法之絕對路徑會被讀取並送出.
+- 已知差異:w-md2html 於解析前先把 `{圖:名稱}`、`{表:名稱}` 換成編號,圖檔路徑本身含此寫法者,本機以原字串找檔而列為缺圖;html 之引號不成對者,其後內容是否為圖片取決於 DOM 解析,本清單可多列而不少列(少列者於服務端即缺圖,故不改以標籤掃描判定最後輸出).w-md2html 沒有公開之「列出實際引用之圖」函數,故於本套件組裝同一組解析器,升 `w-md2html`、`marked` 時須重跑下列測試(回饋 #37).
+- 盤點:Grep `scanImgRefs|scanAssetPaths\(` `src/`(產生 1 處、使用於 `rmApiClient.mjs`);Grep `isAbsPath` `src/`.
+- 測試:`unit-mdImgRefs`(標籤與屬性之判讀逐值斷言、各寫法一案);`unit-mdImgRefsSame`(以固定種子組合之 md 比對「w-md2html 轉檔時所讀之圖」與本清單);`api-rmApiClient`(絕對路徑以替身計次為讀取 0 次、夾帶清單、`{title}`).
+
+### R-IMG-5 轉 docx 時,以 `data:` 給之 SVG 先驗內容再改為引用檔案(2026-12-30,md1813)
+
+- 規則:Word 解析不到 `data:` 之 SVG(其餘 `data:` 圖照常).`cvMdToDocx` 於中介 html 產出後以 `takeDataSvgs` 取出 `img` 之 `data:image/svg+xml`,寫成系統暫存夾之 `.svg` 檔並另寫一份 html 供 Word 讀取,其後同 SVG 檔(w-html2docx 以向量加點陣預覽內嵌);兩者於結束時刪除.另存之 `fpOutHtml` 與 `sizeHtml` 不變.內容不能解析為 SVG 者(`isSvgBuf`:以 XML 解析,根為 SVG 命名空間之 `svg`)於啟動 Word 前以固定訊息 `invalid md: N SVG picture(s) given as data URIs can not be parsed as SVG` 拒絕,服務端因而回 400.
+- why:內容不是 SVG 之 `.svg` 檔交給 Word 不報錯而成為破圖,故先判斷內容,不得靜默缺圖.
+- 限制:以檔案給之 `.svg` 不驗內容,損壞者仍為破圖(回饋 #39);未編碼之 `data:` SVG 含 `</title`、`</style` 者於 w-md2html 清理時整個 `src` 被移除,html 與 docx 皆缺圖而無提示(回饋 #38),應以 base64 給.
+- 取 `src` 以 `indexOf` 逐屬性前進,不以單一正規式比對整個標籤:數十 MB 之 `data:` 會使正規式之堆疊不足.
+- 站點:`src/htmlDataSvg.mjs`、`src/cvMdToDocx.mjs`(1 處).盤點:Grep `takeDataSvgs\(|isSvgBuf\(` `src/`.
+- 測試:`unit-htmlDataSvg`(改寫與內容判斷)、`unit-cvMdToDocxImg` 之 `data:` SVG 2 案;`unit-cvMdToDocx`〈圖片內嵌於docx〉之 `data:` SVG 案(真 Word).
+
+### R-OUT-1 寫到使用者所給位置之成品全部完成後才以改名取代,任一步失敗則輸出位置維持原狀(2026-12-25;2026-12-30 md1813 擴及轉檔全程)
+
+- 規則:內容在記憶體者用 wsemi `fsWriteBufferAtomic`,內容為檔案者用 wsemi `fsCopyFileSafe`,已是同夾之完整暫存檔者用 wsemi `fsRenameFileSafe`(`{ overwrite: true }`);寫到一半失敗或中斷時,原有之檔不變.各函數不拋錯而回傳 `{ error }`,呼叫端一律檢查並轉為 reject,訊息不含路徑.不自寫暫存檔與改名,不以 `fs.promises.copyFile` 或 `fs.writeFile` 直接寫到使用者之檔.
+- `cvMdToDocx`:轉檔、`keepCaption`、`toc` 皆於就位處同資料夾之暫存檔 `wmd-<9 個英數>.docx` 進行,全部成功才改名取代 `fpOutDocx`;任一步失敗者輸出位置維持原狀(原有之檔不變、原本沒有者仍沒有)並刪除暫存檔.取代失敗(如被其他程式開著)以固定訊息 `Failed to convert html to docx: can not write fpOutDocx` 拒絕.輸出位置為檔案連結者,暫存檔置於所指之檔旁並取代所指之檔,連結維持.名稱取短係因 Word 之完整路徑至多 255 字元;副檔名須為 `.docx`,Word 才照常開啟.行程中止者會留下 `wmd-` 開頭之檔.
+- `rmApiClient` 先確認要寫出之產物皆有內容才開始寫檔,缺其一者不動任何既有之檔.
+- 站點全集(2026-12-30):`src/cvMdToDocx.mjs` 之 `keepCaption` 寫回暫存檔(`fsWriteBufferAtomic`)與就位(`fsRenameFileSafe`)、`src/rmApiClient.mjs` 寫出產物(`fsWriteBufferAtomic`)、`src/addDocxToc.mjs` 覆寫原檔(`fsCopyFileSafe`),皆已套.
+- 刻意不套:另存之中介 html(`fpOutHtml`)由 w-md2html 直接寫出,md 轉 html 成功後即存在,其後之步驟失敗時亦保留;本套件自己之暫存檔(`addDocxToc` 交給 Word 之輸入檔、`data:` SVG 之暫存檔、作業夾內之 md 與資產、服務端之暫存模板),名稱含亂數或在新建之作業夾內,不會取代既有之檔.
 - `addDocxToc` 給 `retries: 9`:等候為 50×n 毫秒,合計 2250,與改前(每次 400 毫秒、共 5 次)相近.預設之 3 次只等 300 毫秒,防毒或索引器之短暫占用即會使 Word 已算好之目錄作廢.等候為同步,其間同一行程不處理其他事.
 - 改用取代後之差異(寫於 JSDoc 與 README〈Breaking changes〉45):原檔被他程式開著者(含只讀)不能取代;須能在該資料夾建立檔案;行程中止者會留下 `.tmp` 檔;原檔自身之權限不保留,改採所在資料夾之權限(`fsWriteBufferAtomic` 亦同);硬連結之其他名稱維持舊內容;處理期間所在資料夾被刪除者會重建並寫入(改前為 reject `ENOENT`);`fpDocx` 本身為連結者於入口即 reject `fpDocx does not exist`(`fsIsFile` 不跟進連結),處理期間才被換成連結或資料夾者 reject 而不經其寫入.
-- 盤點:Grep `copyFile|CopyFile|writeFile|WriteBuffer` `src/`,逐處判寫入位置是否為使用者所給.
-- 寫出位置之 opt 給了而無效者一律拒絕,見 R-SEC-2.
-- 測試:`unit-addDocxToc`〈addDocxToc 覆寫原檔(以替身代替Word)〉5 案(成功、寫到一半而行程中止、寫到一半而失敗、暫時無法取代、處理期間被換成連結)與〈fpDocx本身為連結時視為不存在…〉;真 Word 為 `unit-cvMdToDocx`〈Word更新: 有Word時…〉;`api-rmApiClient`〈服務回應缺產物或寫檔失敗時指出項目…〉.
+- 盤點:Grep `copyFile|CopyFile|writeFile|WriteBuffer|RenameFile` `src/`,逐處判寫入位置是否為使用者所給.
+- 寫出位置之 opt 給了而無效者一律拒絕,見 R-SEC-2;不得為輸入檔者見 R-OUT-2.
+- 測試:`unit-cvMdToDocxOut`(轉檔失敗、同頁處理失敗、目錄失敗、取代失敗 × 輸出檔原本存在、不存在,輸出位置為連結);`unit-addDocxToc`〈addDocxToc 覆寫原檔(以替身代替Word)〉5 案(成功、寫到一半而行程中止、寫到一半而失敗、暫時無法取代、處理期間被換成連結)與〈fpDocx本身為連結時視為不存在…〉;真 Word 為 `unit-cvMdToDocx`〈Word更新: 有Word時…〉;`api-rmApiClient`〈服務回應缺產物或寫檔失敗時指出項目…〉.
+
+### R-OUT-2 輸出位置不得與來源 md、模板或彼此為同一檔(2026-12-30,md1813)
+
+- 規則:凡寫出檔案之入口,於任何寫入、建夾與連線之前以 `src/utils.mjs` 之 `chkOutsApart(outs, ins)` 檢查,違者以固定訊息拒絕(`invalid <輸出參數名>: must not be the same file as <輸入參數名>`,不含路徑).未給輸出而由 md 檔名推得之位置亦須檢查.判定用 wsemi `fsIsPathOverlap`(大小寫、`..`、短檔名、連結、硬連結),位置判不出來者一律不通過;不自寫路徑比對.
+- `cvMdToDocx` 之輸入另含未給模板時 w-html2docx 所用之內建模板(`getFpTempDef` 只供本檢查,模板仍由 w-html2docx 自行查找,不違 R-DIAG-1).
+- 刻意不套:`addDocxToc` 只有一個檔案參數,就地更新為其用途;`cvMdTo` 與 `rmApiServer` 之檔案皆在本套件新建之作業夾內.
+- 站點全集(2026-12-30):`src/cvMdToDocx.mjs`、`src/rmApiClient.mjs` 之 `cvMdTo` 各 1 處,皆已套.盤點:Grep `chkOutsApart\(` `src/`;新增寫出檔案之入口須套用.
+- 測試:`unit-utils`〈chkOutsApart〉、`unit-cvMdToDocxOut`、`api-rmApiClient`(同一檔之各種寫法,來源內容不變且沒有連線).
+
+### R-XML-1 改寫 docx 之 XML(2026-12-30,md1813)
+
+- 規則:①段落屬性之增改一律經 `src/docxXml.mjs` 之 `editPPr`(自閉合之 `<w:p …/>`、`<w:pPr/>` 先展開;沒有 `w:pPr` 者補上),不自行拼接開頭標籤;開關類元素(`w:keepNext`、`w:keepLines`)以 `turnOn` 判定,自閉合與成對寫法、`w:val` 為關者皆認得.②`.replace(` 之第二引數含使用端文字(標籤、樣式名稱、文件內容)或含整段 XML 者,一律以函數給:字串引數內之 `$&`、`$1` 等會被當成樣式而改壞內容.③同一份文件之多處修改收集後一次組回,不逐處重建整份字串(處理時間隨段落數平方增加).
+- 盤點:Grep `\.replace\(` `src/docx*.mjs`,第二引數為字串者只能是空字串、固定之實體字與固定樣式(`$1`、`\\$&`);Grep `editPPr\(|<w:pPr>` `src/`.
+- 站點全集(2026-12-30):`docxKeep.mjs` 之 `addKeepLines`、`addKeepNext`,`docxToc.mjs` 之 `moveBold`(段落樣式)與 `prepDocxToc`(封面節之分節設定),皆經 `editPPr`.
+- 測試:`unit-docxKeep`、`unit-docxToc`:以 `test/tools/docxRandom.mjs` 之固定種子隨機段落組合,經 `test/tools/xmlTree.mjs`(saxes)解析,驗「輸出可解析,且只多了應加之設定、其餘不變」;標籤含 `$` 之案.
 
 ### R-LIM-1 整份讀入記憶體之 docx 於讀檔前先檢查 `assertReadable`
 
 - 規則:`fs.readFileSync` 單檔上限 2 GiB-1 位元組(`ERR_FS_FILE_TOO_LARGE`,訊息不指出是哪個檔);須整份讀入之 docx 於讀檔前呼叫 `assertReadable(fp, what)`,超過時以指出原因之訊息 reject,行程不中止.
 - 盤點:Grep `readFileSync(` `src/`.
 - 站點全集與判準:
-  - `src/cvMdToDocx.mjs:192`(keepCaption,已套)
-  - `src/addDocxToc.mjs:221`(toc 輸入 docx,已套)、`:241`(Word 更新後之輸出 docx,已套;**未測**——需 Word 產出 > 2 GiB 之 docx)
-  - `src/cvMdTo.mjs:225/235`(回傳用 docx/html):由 R-LIM-2 管(合計上限遠小於 2 GiB),不另套
-  - `src/rmApiClient.mjs:225`(資產)、`:367`(模板)、`:318`(md 文字):用戶端請求端,資產合計受服務端 `maxMb`(預設 256 MB)限制;單檔 > 2 GiB 或請求 JSON > 字串上限仍為通用錯誤(**已知不修**,範圍外)
-  - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`:記憶體內處理,不讀檔(不適用)
+  - `src/cvMdToDocx.mjs` 之 keepCaption(已套);中介 html 整份讀為字串(R-IMG-5),圖以路徑引用故其大小由 md 之文字與 `data:` 圖決定,逾字串上限者為通用錯誤,不另套
+  - `src/addDocxToc.mjs` 之 toc 輸入 docx(已套)、Word 更新後之輸出 docx(已套;**未測**——需 Word 產出 > 2 GiB 之 docx)
+  - `src/cvMdTo.mjs` 回傳用 docx/html:由 R-LIM-2 管(合計上限遠小於 2 GiB),不另套
+  - `src/rmApiClient.mjs` 之資產、模板、md 文字:用戶端請求端,資產合計受服務端 `maxMb`(預設 256 MB)限制;單檔 > 2 GiB 或請求 JSON > 字串上限仍為通用錯誤(**已知不修**,範圍外)
+  - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`、`htmlDataSvg.mjs`、`mdImgRefs.mjs`:記憶體內處理,不讀檔(不適用)
 - 測試:`test/unit-utils.test.mjs`〈assertReadable〉(邊界 2^31-1 通過、2^31 拋錯,稀疏檔)、`test/unit-cvMdToDocx.test.mjs`(keepCaption、toc 經假轉檔器產 2^31 稀疏檔)、`test/unit-addDocxToc.test.mjs`.
 
 ### R-LIM-2 回傳 base64 之合計於讀檔與轉 base64 前先檢查 `assertB64Fit`
 
 - 規則:`cvMdTo`(及其上之 `POST /api/convert`)將 docx 與 html 以 base64 置於同一物件(服務端為單一 JSON 字串),受 V8 字串長度上限(`buffer.constants.MAX_STRING_LENGTH` = 536,870,888)限制;各檔 base64 字元數(每 3 位元組 4 字元,含進位)合計 > 上限 - 1 MiB(預留給 JSON 外殼與其他欄位)時,於讀檔前以指出原因之訊息 reject(約 401,866,734 位元組之檔案合計).
-- 站點:`src/cvMdTo.mjs:218`;`src/utils.mjs` `assertB64Fit`.服務端不另檢查(由 cvMdTo reject → `500 {success:false,error}`).
+- 站點:`src/cvMdTo.mjs` 1 處;`src/utils.mjs` `assertB64Fit`.服務端不另檢查(由 cvMdTo reject → `500 {success:false,error}`).
 - 測試:`test/unit-utils.test.mjs`〈assertB64Fit〉(邊界、合計)、`test/unit-cvMdTo.test.mjs`(docx 410,000,000 B 稀疏檔;docx 401,866,000 B + html 合計)、`test/api-rmApiServer.test.mjs`(500 + 服務存活 + 之後的請求照常).
 - 更大之 docx:改串流/檔案回傳為另案(主控 2026-10-29 裁定本輪只給明確錯誤).
 
@@ -73,5 +108,5 @@
 ### R-HINT-1 w-html2docx 失敗訊息之提示(原文保留、附指引)
 
 - 規則:`cvMdToDocx` 對 `Failed to convert html to docx: ` 之內容:含 `can not find folder for tmp.docx` → 附 `(cwd=…, w-html2docx resolves its default template from cwd, …)`;以 `[E_XXX] ` 開頭(轉檔器取不到,如 `E_OFFLINE_MISSING`、`E_HASH_MISMATCH`)→ 附指引 w-html2docx README〈外部執行檔〉;其餘(含 `unresolved linked picture: …`、`code[1]:…com_error`)原樣.
-- 站點:`src/cvMdToDocx.mjs:164-173`.
+- 站點:`src/cvMdToDocx.mjs` 之 html 轉 docx 失敗處.
 - 測試:`test/unit-cvMdToDocx.test.mjs`(假轉檔器逐案表;真 w-html2docx 於離線且快取空夾之子程序;錯 cwd 之預設模板).

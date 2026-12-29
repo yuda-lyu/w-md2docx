@@ -5,6 +5,7 @@ import assert from 'assert'
 import cvMdToDocx from '../src/cvMdToDocx.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
 import { mkFixture, imgSrcs, nTmpHtmlOfThisProcess } from './tools/docxImg.mjs'
+import { genTallPng } from './tools/imgFixture.mjs'
 
 
 //cvMdToDocx之圖片處理(不需Word): 中介html一律以本機絕對路徑引用圖(不內嵌base64), 缺圖於md轉html階段reject
@@ -110,6 +111,124 @@ describe('cvMdToDocx 中介html以本機絕對路徑引用圖(假轉檔器, 不�
         assert.strict.equal(kept, res.seen[0])
         assert.strict.equal(kept.includes('data:'), false)
         assert.strict.equal(res.r.sizeHtml, fs.statSync(fpOutHtml).size)
+    })
+
+    //規則帳本 R-IMG-5
+    it('以data:網址給之SVG圖改為引用檔案後才交予轉檔器(各種編碼寫法), 相同者只寫一份, data:之PNG不變; 另存之html與sizeHtml不變; 轉檔成功與失敗後暫存檔皆刪除', function() {
+        this.timeout(180000)
+        let svg = (k) => `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"><desc>甲&amp;${k}</desc></svg>`
+        let b64 = (k) => Buffer.from(svg(k), 'utf8').toString('base64')
+        let png = genTallPng(4, 4, 7).toString('base64')
+        let uris = [
+            `data:image/svg+xml;base64,${b64('1')}`,
+            `data:image/svg+xml,${encodeURIComponent(svg('2'))}`,
+            `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg('3'))}`,
+            `data:image/svg+xml;utf8,${svg('4').replace(/"/g, '\'')}`,
+            `data:image/svg+xml;charset=utf-8;base64,${b64('5')}`,
+        ]
+        let fpMdSvg = path.resolve(fd, 'data-svg.md')
+        fs.writeFileSync(fpMdSvg, [
+            '# t',
+            '',
+            ...uris.flatMap((v) => [`<img alt="a>b" src="${v.replace(/&/g, '&amp;')}">`, '']),
+            `![再一次](${uris[0]})`,
+            '',
+            `<img src="data:image/png;base64,${png}">`,
+            '',
+            '![檔案](cocktail.svg)',
+            '',
+        ].join('\n'), 'utf8')
+        let script = [
+            `import os from 'os'`,
+            `let { default: fs } = await import('node:fs')`,
+            `let m = await import(process.env.T_MOD)`,
+            `let left = () => fs.readdirSync(os.tmpdir()).filter((v) => v.startsWith('wmd2docx_' + process.pid + '.'))`,
+            `let r = null, err = null`,
+            `await m.default(process.env.T_MD, process.env.T_DOCX, { fpOutHtml: process.env.T_HTML }).then((v) => { r = v }, (e) => { err = e })`,
+            `let left1 = left()`,
+            `process.env.FAKE_HTML2DOCX_REJECT = 'zz'`,
+            `let err2 = null`,
+            `await m.default(process.env.T_MD, process.env.T_DOCX).catch((e) => { err2 = e })`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ r, err, err2, left1, left2: left(), html: globalThis.fakeHtml2docxHtml, imgs: globalThis.fakeHtml2docxImgs }))`,
+        ].join('\n')
+        let fpOutHtml = path.resolve(fd, 'data-svg.html')
+        let res = runWithFakeHtml2docx(script, {
+            fpDocx: fpFixture,
+            env: {
+                T_MOD: pathToFileURL(path.resolve('./src/cvMdToDocx.mjs')).href,
+                T_MD: fpMdSvg,
+                T_DOCX: path.resolve(fd, 'data-svg.docx'),
+                T_HTML: fpOutHtml,
+            },
+        })
+        assert.strict.equal(res.err, null)
+        assert.strict.equal(res.err2, 'Failed to convert html to docx: zz')
+        assert.strict.equal(res.html[0].includes('data:image/svg'), false)
+        assert.strict.equal(res.html[0].includes(`src="data:image/png;base64,${png}"`), true)
+        let text = (v) => Buffer.from(v.b64, 'base64').toString('utf8')
+        let imgs = res.imgs[0]
+        assert.strict.equal(imgs.length, 7)
+        let tmps = imgs.filter((v) => path.basename(v.src).startsWith('wmd2docx_'))
+        assert.strict.equal(tmps.every((v) => /\.svg$/.test(v.src)), true)
+        assert.strict.equal(new Set(tmps.map((v) => v.src)).size, 5)
+        assert.strict.deepEqual(tmps.map(text).sort(), [svg('1'), svg('1'), svg('2'), svg('3'), svg('4').replace(/"/g, '\''), svg('5')].sort())
+        assert.strict.equal(imgs.filter((v) => v.src === path.resolve(fd, 'cocktail.svg')).length, 1)
+        assert.strict.deepEqual(res.left1, [])
+        assert.strict.deepEqual(res.left2, [])
+        let kept = fs.readFileSync(fpOutHtml, 'utf8')
+        assert.strict.equal(kept.split('data:image/svg+xml').length - 1, 6)
+        assert.strict.equal(res.r.sizeHtml, fs.statSync(fpOutHtml).size)
+    })
+
+    it('以data:網址給之SVG圖: 只有一張者亦改為引用檔案, 其無法解析者亦reject; 沒有者另存之html即為交予轉檔器之檔', function() {
+        this.timeout(180000)
+        let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>'
+        fs.writeFileSync(path.resolve(fd, 'svg-1.md'), `<img src="data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}">\n`, 'utf8')
+        fs.writeFileSync(path.resolve(fd, 'svg-0.md'), '# t\n', 'utf8')
+        fs.writeFileSync(path.resolve(fd, 'svg-bad.md'), `<img src="data:image/svg+xml;base64,${Buffer.from('ZZECHO', 'utf8').toString('base64')}">\n`, 'utf8')
+        let script = [
+            `import path from 'path'`,
+            `let m = await import(process.env.T_MOD)`,
+            `let errs = []`,
+            `for (let k of ['svg-1', 'svg-0', 'svg-bad']) {`,
+            `    let at = (ext) => path.resolve(process.env.T_FD, k + ext)`,
+            `    await m.default(at('.md'), at('.docx'), { fpOutHtml: at('.html') }).then(() => errs.push(null), (e) => errs.push(e))`,
+            `}`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ errs, fpsIn: globalThis.fakeHtml2docxIn, html: globalThis.fakeHtml2docxHtml, imgs: globalThis.fakeHtml2docxImgs }))`,
+        ].join('\n')
+        let res = runWithFakeHtml2docx(script, {
+            fpDocx: fpFixture,
+            env: { T_MOD: pathToFileURL(path.resolve('./src/cvMdToDocx.mjs')).href, T_FD: fd },
+        })
+        assert.strict.deepEqual(res.errs, [null, null, 'invalid md: 1 SVG picture(s) given as data URIs can not be parsed as SVG'])
+        assert.strict.equal(res.html[0].includes('data:'), false)
+        assert.strict.deepEqual(res.imgs.map((vs) => vs.map((v) => Buffer.from(v.b64, 'base64').toString('utf8'))), [[svg], []])
+        assert.strict.match(path.basename(res.fpsIn[0]), /^wmd2docx_.+\.html$/)
+        assert.strict.equal(res.fpsIn[1], path.resolve(fd, 'svg-0.html'))
+    })
+
+    it('以data:網址給之SVG圖無法解析者: 不調用轉檔器而reject, 訊息含個數而不含內容, 不產出docx也不留暫存檔', function() {
+        this.timeout(180000)
+        let ok = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+        let bads = ['<svg xmlns="http://www.w3.org/2000/svg"><g>', '', 'ZZECHO', '<svg/>']
+        let uri = (v) => `data:image/svg+xml;base64,${Buffer.from(v, 'utf8').toString('base64')}`
+        let fpMdBad = path.resolve(fd, 'data-svg-bad.md')
+        fs.writeFileSync(fpMdBad, [ok, ...bads, bads[0]].map((v) => `<img src="${uri(v)}">\n`).join('\n'), 'utf8')
+        let script = [
+            `import os from 'os'`,
+            `import fs from 'fs'`,
+            `let m = await import(process.env.T_MOD)`,
+            `let err = null`,
+            `await m.default(process.env.T_MD, process.env.T_DOCX).catch((e) => { err = e })`,
+            `process.stdout.write('@@RESULT@@' + JSON.stringify({ err, n: (globalThis.fakeHtml2docxHtml || []).length, left: fs.readdirSync(os.tmpdir()).filter((v) => v.startsWith('wmd2docx_' + process.pid + '.')) }))`,
+        ].join('\n')
+        let fpDocx = path.resolve(fd, 'data-svg-bad.docx')
+        let res = runWithFakeHtml2docx(script, {
+            fpDocx: fpFixture,
+            env: { T_MOD: pathToFileURL(path.resolve('./src/cvMdToDocx.mjs')).href, T_MD: fpMdBad, T_DOCX: fpDocx },
+        })
+        assert.strict.deepEqual(res, { err: 'invalid md: 4 SVG picture(s) given as data URIs can not be parsed as SVG', n: 0, left: [] })
+        assert.strict.equal(fs.existsSync(fpDocx), false)
     })
 
     it('缺圖(md語法圖與原始<img>併用): 於md轉html階段reject, 訊息列出全部缺圖之絕對路徑; 不產出docx、不留中介html、不寫出另存之html', async function() {

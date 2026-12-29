@@ -13,7 +13,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import WMd2html from 'w-md2html/src/WMd2html.mjs'
 import cvMdToDocx from './cvMdToDocx.mjs'
-import { mimeHtml, mimeDocx, toErrText, retryBusy, readQueueTimeoutMs, toSafeName, writeAssets, genJobName, transErrAsset, assertB64Fit, isImgFdLimit, descImgFdLimit } from './utils.mjs'
+import { mimeHtml, mimeDocx, toErrText, snapOpt, retryBusy, readQueueTimeoutMs, toSafeName, writeAssets, genJobName, transErrAsset, assertB64Fit, isImgFdLimit, descImgFdLimit } from './utils.mjs'
 
 
 /**
@@ -30,12 +30,12 @@ import { mimeHtml, mimeDocx, toErrText, retryBusy, readQueueTimeoutMs, toSafeNam
  * @param {String} [opt.mdBase64=''] 輸入Markdown內容之base64字串(wsemi之isb64，不容許空白與換行)，與md二擇一；未給或空字串視為未給，給了而非base64字串時(不論md是否另給)reject 'invalid opt.mdBase64: must be a base64 string'
  * @param {String} [opt.name='output'] 輸入輸出檔名主體字串(不含副檔名)，將自動移除路徑成分並轉為Windows可用之檔名(見utils之toSafeName)，實際採用者見回傳之name與fileName，預設'output'
  * @param {String} [opt.out='docx'] 輸入產出類型字串，可為'html'、'docx'、'both'，預設'docx'
- * @param {Array} [opt.assets=[]] 輸入md內引用之相對路徑資產陣列，格式[{path,base64}]，路徑或base64無效時reject以'invalid assets[i].'開頭之訊息(見utils之writeAssets)，預設[]
+ * @param {Array} [opt.assets=[]] 輸入md內引用之相對路徑資產陣列，格式[{path,base64}]，路徑(含Windows保留之名稱、以點或空格結尾之名稱、寫不成檔案者)或base64無效時reject以'invalid assets[i].'開頭之訊息(見utils之writeAssets)，預設[]
  * @param {String} [opt.dirWork=''] 輸入工作資料夾根位置字串，未給或空字串則用系統暫存夾下之w-md2docx，給了而無效(非字串、全空白、含NUL)時reject 'invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)'且不建立任何資料夾，預設''
  * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔位置字串，未給則由w-html2docx使用其內建模板，預設''
- * @param {Boolean|String} [opt.imgFdLimit=false] 輸入限定資源來源之資料夾，true為本次作業夾(只准assets所給之圖檔)，非全空白字串為該資料夾(相對路徑以cwd解析；md與assets一律寫於本次作業夾，故指向他處時引用assets所給之圖亦被拒，一般應給true)，轉html與轉docx皆套用；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或非空字串時reject 'invalid opt.imgFdLimit: must be true, false or a non-empty string'且不建立任何資料夾。md內容來自不受信任來源時應給true，預設false
- * @param {Object} [opt.optMd2html={}] 輸入傳予w-md2html之設定物件，預設{}
- * @param {Object} [opt.optHtml2docx={}] 輸入傳予w-html2docx之設定物件，其imgHeightReserveLines未給時由cvMdToDocx預設4(行格線模板之圖片下方預留格數，給null停用)，預設{}
+ * @param {Boolean|String} [opt.imgFdLimit=false] 輸入限定資源來源之資料夾，true為本次作業夾(只准assets所給之圖檔)，非全空白字串為該資料夾(相對路徑以cwd解析；md與assets一律寫於本次作業夾，故指向他處時引用assets所給之圖亦被拒，一般應給true)，轉html與轉docx皆套用；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或合於路徑規則之字串(全空白或含NUL者不合)時reject 'invalid opt.imgFdLimit: must be true, false or a non-blank path string without NUL'且不建立任何資料夾。md內容來自不受信任來源時應給true，預設false
+ * @param {Object} [opt.optMd2html={}] 輸入傳予w-md2html之設定物件，讀取拋錯之鍵視為未給，預設{}
+ * @param {Object} [opt.optHtml2docx={}] 輸入傳予w-html2docx之設定物件，其imgHeightReserveLines未給時由cvMdToDocx預設4(行格線模板之圖片下方預留格數，給null停用)，讀取拋錯之鍵視為未給，預設{}
  * @param {Boolean} [opt.keepWork=false] 輸入是否保留工作資料夾供除錯布林值，預設false
  * @param {Boolean|Object} [opt.keepCaption=false] 輸入是否使圖名、表名與其圖、表同頁(true或{labels})，傳予cvMdToDocx，僅於產出docx時有效，預設false
  * @param {Boolean|Object} [opt.toc=false] 輸入是否添加章節目錄、圖目錄、表目錄並重編頁碼(true或addDocxToc之設定物件)，傳予cvMdToDocx，僅於產出docx時有效，預設false
@@ -108,10 +108,10 @@ async function cvMdTo(opt = {}) {
     let fpInTemp = rd('fpInTemp', '', (v) => isestr(v), 'a non-empty string')
 
     //optMd2html
-    let optMd2html = rd('optMd2html', {}, (v) => isobj(v), 'an object')
+    let optMd2html = snapOpt(rd('optMd2html', {}, (v) => isobj(v), 'an object'))
 
     //optHtml2docx
-    let optHtml2docx = rd('optHtml2docx', {}, (v) => isobj(v), 'an object')
+    let optHtml2docx = snapOpt(rd('optHtml2docx', {}, (v) => isobj(v), 'an object'))
 
     //keepWork (除錯用, 保留工作資料夾)
     let keepWork = rd('keepWork', false, (v) => isbol(v), 'a boolean')

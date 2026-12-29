@@ -13,7 +13,7 @@ import { mkForeignLock } from './tools/foreignBinLock.mjs'
 
 //轉檔器 htmlToDocx.exe 之集中取得(test/tools/binEnsure.mjs, 規則帳本 R-TEST-2)
 //對應 wsemi fsEnsureBins 之〈併發〉(規則 R-BIN-ENSURE-01): 取得帶跨程序鎖, 同一檔只下載一次, 他方等候後讀快取
-//首次取得之時限取自 wsemi 之 fsEnsureBinsBudget(與鎖之持有與等候上限同一算式; 制式規格〈外部執行檔之存放下載校驗與離線〉§6 E5-3), 並行時取約兩倍; 本檔與工具皆不自寫算式
+//首次取得之時限取自 wsemi 之 fsEnsureBinsBudget(與鎖之持有與等候上限同一算式; 制式規格〈外部執行檔之存放下載校驗與離線〉§6 E5-3), 並行取得之最壞預算亦由其 concurrent 選項求得; 本檔與工具皆不自寫算式、不自乘倍數
 //下列各案不連外網: 鎖與多行程案之快取夾為本測試自建之空夾, 來源為本機鏡像(內容為已取得之轉檔器, 以其計數)
 //鎖與多行程案(第4、5、6案)皆經 binEnsure.mjs 之 getBin(其子行程亦然), 即 before 實際使用之綁定: 該檔之 import 若改走無鎖之處(如 w-html2docx 之 dist), 此三案轉紅
 
@@ -78,7 +78,7 @@ describe('binEnsure 轉檔器之集中取得與跨程序只取得一次', functi
         assert.strict.equal(events.some((v) => v.step === 'cache' && v.hit === true), true)
     })
 
-    it('時限取自 wsemi 之 fsEnsureBinsBudget 且含並行倍數: binBudgetMs 與獨立求得者逐項相同(無鏡像、有鏡像、offline、totalMs 1000/2000/5000/預設), 舊簽章(非物件)被拒, before 時限=2×取得預算+60秒(有 W_BIN_MIRROR 時隨之加大)且長於 mocha 預設之180秒, 工具不自寫算式', async function() {
+    it('時限取自 wsemi 之 fsEnsureBinsBudget 且為並行取得之最壞預算: binBudgetMs 與獨立求得者逐項相同(無鏡像、有鏡像、offline、concurrent、totalMs 1000/2000/5000/預設), 舊簽章(非物件)被拒, before 時限=concurrent 之預算+60秒(有 W_BIN_MIRROR 時隨之加大)且長於 mocha 預設之180秒, 工具不自寫算式', async function() {
         //獨立求預算: 本案直接呼叫 fsEnsureBinsBudget, 清單給物件(工具給清單路徑), pkgRoot 為 w-html2docx 之套件根(清單所屬套件)
         let fdWh = getWsemiOfHtml2docx().fdWh
         let budgetOf = (opt = {}) => fsEnsureBinsBudget(manifest, { pkgRoot: fdWh, names: BIN_NAME, ...opt })
@@ -92,6 +92,8 @@ describe('binEnsure 轉檔器之集中取得與跨程序只取得一次', functi
             { mirror: '', totalMs: 1000 },
             { mirror: mirrorPath, totalMs: 2000 },
             { mirror: mirrorPath, offline: true, totalMs: 5000 },
+            { mirror: '', concurrent: true },
+            { mirror: mirrorPath, totalMs: 2000, concurrent: true },
         ]) {
             let b = binBudgetMs(opt)
             let e = budgetOf({ totalMs: BIN_TOTAL_MS, ...opt })
@@ -105,10 +107,9 @@ describe('binEnsure 轉檔器之集中取得與跨程序只取得一次', functi
             assert.throws(() => binBudgetMs(v), TypeError, `binBudgetMs(${JSON.stringify(v)}) should throw TypeError`)
         }
 
-        //before 時限=並行倍數(2)×取得預算+60秒: 並行時等候者最壞先等他方一個預算, 他方失敗才自行取得再一個預算(規格 E5-3)
-        let budget = budgetOf({ totalMs: BIN_TOTAL_MS })
-        assert.strict.equal(BIN_ENSURE_TIMEOUT_MS, 2 * budget + 60000)
-        assert.strict.equal(BIN_ENSURE_TIMEOUT_MS >= 2 * budget, true)
+        //before 時限=並行取得之最壞預算+60秒
+        let wait = (opt = {}) => budgetOf({ totalMs: BIN_TOTAL_MS, ...opt, concurrent: true }) + 60000
+        assert.strict.equal(BIN_ENSURE_TIMEOUT_MS, wait())
         assert.strict.equal(BIN_ENSURE_TIMEOUT_MS > 180000, true)
 
         //環境變數 W_BIN_MIRROR(行程啟動時之值, 工具載入時取預算): 另載兩份工具(查詢字串使其不共用已載入者), 無與有 W_BIN_MIRROR 之時限各等於獨立求得者, 且有者較大
@@ -129,14 +130,22 @@ describe('binEnsure 轉檔器之集中取得與跨程序只取得一次', functi
                 process.env.W_BIN_MIRROR = ori
             }
         }
-        assert.strict.equal(tNo, 2 * budgetOf({ mirror: '', totalMs: BIN_TOTAL_MS }) + 60000)
-        assert.strict.equal(tMirror, 2 * budgetOf({ mirror: mirrorPath, totalMs: BIN_TOTAL_MS }) + 60000)
+        assert.strict.equal(tNo, wait({ mirror: '' }))
+        assert.strict.equal(tMirror, wait({ mirror: mirrorPath }))
         assert.strict.equal(tMirror > tNo, true)
 
         //工具不自寫算式: 取得預算只經 wsemi 之 fsEnsureBinsBudget(行首錨定之 import 陳述, 註解不算), 且無 Math.min 之算式(舊算式 n×totalMs+min(totalMs,60000))
         let src = fs.readFileSync('./test/tools/binEnsure.mjs', 'utf8')
         assert.strict.equal(/^import\s+fsEnsureBinsBudget\s+from\s+'wsemi\/src\/fsEnsureBinsBudget\.mjs'/m.test(src), true, 'binEnsure.mjs should import wsemi/src/fsEnsureBinsBudget.mjs')
         assert.strict.equal(/Math\.min\s*\(/.test(src), false, 'binEnsure.mjs should not compute the budget itself')
+    })
+
+    it('並行取得之最壞預算不小於單一行程取得之預算之 2 倍(等候者先等他方一個預算, 他方失敗後自行取得再一個預算)', function() {
+        for (let opt of [{ mirror: '' }, { mirror: path.resolve(fdTmp, 'budget-mirror') }, { mirror: '', totalMs: 1000 }]) {
+            let one = binBudgetMs(opt)
+            assert.strict.equal(one > 0, true)
+            assert.strict.equal(binBudgetMs({ ...opt, concurrent: true }) >= 2 * one, true, JSON.stringify(opt))
+        }
     })
 
     it('執行取得函式者為帶跨程序鎖之 wsemi: w-html2docx 之 src 解析到與本套件相同之 wsemi 且版本≥1.9.76(1.9.75 起帶鎖, 1.9.76 起有 fsEnsureBinsBudget), 本套件宣告之 wsemi 亦≥1.9.76, 產品碼與本工具皆引用 w-html2docx 之 src(不經 dist)', function() {
