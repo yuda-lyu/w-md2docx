@@ -1,9 +1,20 @@
 import assert from 'assert'
 import takeDataSvgs, { isSvgBuf } from '../src/htmlDataSvg.mjs'
+import { withClosedCount } from './tools/jsdomSpy.mjs'
 
 
 //規則帳本 R-IMG-5
 describe('htmlDataSvg(以data:網址給之SVG圖改為引用檔案)', function() {
+
+    //warns: 本檔執行期間Node所發之警告名稱
+    let warns = []
+    let onWarn = (w) => warns.push(w.name)
+    before(function() {
+        process.on('warning', onWarn)
+    })
+    after(function() {
+        process.removeListener('warning', onWarn)
+    })
 
     let run = (html) => {
         let n = 0
@@ -84,6 +95,24 @@ describe('htmlDataSvg(以data:網址給之SVG圖改為引用檔案)', function()
         for (let v of bads) {
             assert.strict.equal(await isSvgBuf(Buffer.from(v, 'utf8')), false, v)
         }
+    })
+
+    //連續判斷多張時記憶體不隨張數累積: 每張之視窗判斷後即關閉, 且resolve前讓出一次巨任務使其得以回收
+    it('isSvgBuf: 每次判斷後關閉解析用之視窗並讓出事件循環, 不論是否為svg', async function() {
+        for (let [v, exp, nOpen] of [['<svg xmlns="http://www.w3.org/2000/svg"/>', true, 1], ['<a/>', false, 1], ['x', false, 0]]) {
+            let fired = false
+            setTimeout(() => {
+                fired = true
+            }, 0)
+            let r = await withClosedCount(() => isSvgBuf(Buffer.from(v)))
+            assert.strict.deepEqual([r.value, r.opened, r.closed, fired], [exp, nOpen, nOpen, true], v)
+        }
+    })
+
+    //延遲為負數等無效值時, Node照常執行但於使用端之主控台印出警告; 同一行程只發一次, 故看本檔執行期間之全部警告
+    it('isSvgBuf: 讓出事件循環所用之延遲為有效值, Node不發出計時器之警告', async function() {
+        await isSvgBuf(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))
+        assert.strict.deepEqual(warns.filter((v) => /^Timeout/.test(v)), [])
     })
 
 })

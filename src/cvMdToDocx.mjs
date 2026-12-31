@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import genID from 'wsemi/src/genID.mjs'
@@ -18,8 +18,10 @@ import WMd2html from 'w-md2html/src/WMd2html.mjs'
 import WHtml2docx from 'w-html2docx/src/WHtml2docx.mjs'
 import addDocxToc from './addDocxToc.mjs'
 import { prepDocxKeep } from './docxKeep.mjs'
+import { genMark, lockFields, unlockFields, dropFields } from './docxFields.mjs'
+import markHtmlFields from './htmlFields.mjs'
 import takeDataSvgs, { isSvgBuf } from './htmlDataSvg.mjs'
-import { toErrText, snapOpt, chkOutsApart, retryBusy, readQueueTimeoutMs, runExclusive, assertReadable, isImgFdLimit, descImgFdLimit } from './utils.mjs'
+import { toErrText, snapDeep, fixPath, readSwitchOpt, chkOutsApart, retryBusy, readQueueTimeoutMs, runExclusive, assertReadable, isImgFdLimit, descImgFdLimit } from './utils.mjs'
 
 
 //getFpTempDef: 取未給模板時 w-html2docx 所用之模板位置(以載入當下之 cwd 依序查找, 取第一個存在者), 查無為'', 供檢查輸出位置不得為模板; 只用於檢查, 模板仍由 w-html2docx 自行查找
@@ -42,16 +44,22 @@ let getFpTempDef = () => fpsTempDef.find((fp) => fsIsFile(fp, { followLink: true
  *
  * w-html2docx(≥1.0.29)於轉檔器失敗(Word未安裝、模板無法開啟、另存失敗等)時以離開碼1 reject並帶轉檔器回報之原因，resolve前亦自行確認docx已產生；本函數將其訊息加上前綴原樣傳出，並再以產物實體檔之存在與大小把關一次，不會回報假成功。
  *
- * keepCaption與toc須將docx整份讀入記憶體，單檔上限為2 GiB-1位元組(fs.readFileSync)，超過時於讀檔前以指出原因之訊息reject，fpOutDocx維持原狀。
+ * 模板與md(以html之style宣告)所帶之欄位，Word只更新只用文件自身內容者(目錄與交互參照、編號、頁碼與節、日期、統計、標題等文件摘要、運算與條件等，見docxFields.mjs之namesFree)；其餘保有原文字：會讀別的檔案、連線或詢問者(如INCLUDEPICTURE、INCLUDETEXT、LINK、DATABASE、FILLIN)、會帶出執行主機或暫存檔之資料者(如FILENAME、AUTHOR、USERNAME、TEMPLATE)、合併列印與表單等欄位，以及不認得者。此類欄位轉檔後仍為欄位，日後於Word內可照常更新；opt.imgFdLimit(或optMd2html.imgFdLimit)有給者，則移除會讀檔、連線、詢問與不認得之欄位而保留其文字。模板內有此類欄位者以處理後之暫存副本轉檔，模板檔不變。
+ *
+ * 以相對路徑給之輸入(含optMd2html.imgFdLimit、optHtml2docx.fpInTemp)於呼叫當時依工作目錄定案，其後改變工作目錄不影響本次轉檔。
+ *
+ * 設定物件(optMd2html、optHtml2docx、keepCaption、toc)須為一般物件(原型為Object.prototype或null)，類別實例與自訂原型之物件視為無效而用預設，opt.debug為true時警告；其內容於呼叫當下取快照(含內層之物件與陣列)，其後之改動不影響本次轉檔。
+ *
+ * keepCaption、toc、opt.imgFdLimit，以及模板或md含不可更新之欄位者，須將docx整份讀入記憶體，單檔上限為2 GiB-1位元組(fs.readFileSync)，超過時於讀檔前以指出原因之訊息reject，fpOutDocx維持原狀。
  *
  * @param {String} fpInMd 輸入來源Markdown檔位置字串，可以是指向檔案之連結，不存在時reject 'fpInMd does not exist'(訊息不帶路徑)
  * @param {String} fpOutDocx 輸入轉出Docx檔位置字串，須可寫成檔案，且不得與fpInMd、所用之模板為同一檔，所在資料夾不存在者自動建立
  * @param {Object} [opt={}] 輸入設定物件，須為一般物件(給了而非一般物件時reject 'invalid opt: must be a readable object')，只讀其自有屬性，預設{}
- * @param {Boolean|String} [opt.imgFdLimit=false] 輸入限定資源來源之資料夾，true為fpInMd所在資料夾，非全空白字串為該資料夾(相對路徑以cwd解析)；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則於md轉html階段reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或合於路徑規則之字串(全空白或含NUL者不合)時reject 'invalid opt.imgFdLimit: must be true, false or a non-blank path string without NUL'。md內容來自不受信任來源時應給true，預設false
+ * @param {Boolean|String} [opt.imgFdLimit=false] 輸入限定資源來源之資料夾，true為fpInMd所在資料夾，非全空白字串為該資料夾(相對路徑以cwd解析)；限定時md內可載入之資源(圖片、影音、svg與style之url()等)只准該資料夾內之本機圖檔、data:與錨點，否則於md轉html階段reject 'Failed to convert md to html: N resource reference(s) are not allowed by opt.imgFdLimit'(不啟動Word)，optMd2html之imgFdLimit不得放寬；轉出之docx亦不留下會讀檔、連線、詢問與不認得之欄位；未給、null或false不限定(md可引用本機任何圖檔與網址)，給了而非true、false或合於路徑規則之字串(全空白或含NUL者不合)時reject 'invalid opt.imgFdLimit: must be true, false or a non-blank path string without NUL'。md內容來自不受信任來源時應給true，預設false
  * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔位置字串，可以是指向檔案之連結，未給則由w-html2docx使用其內建模板，不存在時reject 'fpInTemp does not exist'(訊息不帶路徑)，預設''
  * @param {String} [opt.fpOutHtml=''] 輸入另存中介Html檔位置字串，此檔為供Word轉檔之中介檔，以本機絕對路徑引用圖片而不自足(圖檔移走即無法顯示)，要自足之Html請改用w-md2html或cvMdTo之out為'html'；md轉html成功後即寫出，其後之步驟失敗時亦保留；不得與fpInMd、所用之模板、fpOutDocx為同一檔；未給或空字串則中介檔產於系統暫存夾並於轉檔後刪除，給了而無效(非字串、全空白、含NUL)時reject 'invalid opt.fpOutHtml: must be a non-blank path string without NUL (or an empty string for the default)'，預設''
- * @param {Object} [opt.optMd2html={}] 輸入傳予w-md2html之設定物件(如imgWidthMax、fontSizeScale等)，其imgConvertToBase64恆為false，不採用給定值；讀取拋錯之鍵視為未給，預設{}
- * @param {Object} [opt.optHtml2docx={}] 輸入傳予w-html2docx之設定物件(如imgRatioWidthMax、fontFamilies等)，其imgHeightReserveLines未給時預設4：行格線模板之圖片下方預留4格，供圖區塊間之空段落與至多2行之圖名使用，使整頁高之圖片與其圖名可同頁，無行格線之模板不生效，給null停用(見w-html2docx)；讀取拋錯之鍵視為未給，預設{}
+ * @param {Object} [opt.optMd2html={}] 輸入傳予w-md2html之設定物件，須為一般物件(如imgWidthMax、fontSizeScale等)，其imgConvertToBase64恆為false，不採用給定值；讀取拋錯之鍵視為未給，預設{}
+ * @param {Object} [opt.optHtml2docx={}] 輸入傳予w-html2docx之設定物件，須為一般物件(如imgRatioWidthMax、fontFamilies等)，其imgHeightReserveLines未給時預設4：行格線模板之圖片下方預留4格，供圖區塊間之空段落與至多2行之圖名使用，使整頁高之圖片與其圖名可同頁，無行格線之模板不生效，給null停用(見w-html2docx)；讀取拋錯之鍵視為未給，預設{}
  * @param {Boolean|Object} [opt.keepCaption=false] 輸入是否使圖名、表名與其圖、表同頁(不依附目錄)：轉檔後圖名表名設段落內不分頁，並與其下之表格或圖片、或其上之圖片設為同頁(可越過空段落；上下皆有圖表時依同類圖名表名之多數位置，平手時圖名取上方、表名取下方，見docxKeep.mjs之planKeepNext)，於添加目錄之前執行；true用預設，物件可給{labels}(見docxKeep.mjs之prepDocxKeep，與toc之labels各自獨立)；處理失敗時reject，fpOutDocx維持原狀，預設false
  * @param {Boolean|Object} [opt.toc=false] 輸入是否添加章節目錄、圖目錄、表目錄並重編頁碼(封面無頁碼、目錄為大寫羅馬數字、正文自1起)，true用預設，物件為addDocxToc之設定(見addDocxToc.mjs)；添加失敗時reject，fpOutDocx維持原狀，預設false
  * @param {Integer} [opt.queueTimeoutMs=null] 輸入每次等候Word之時限毫秒數，1至2147483647之整數(數字字串亦可)；同一行程內之轉檔與目錄更新共用一條佇列，逾時未輪到者不使用Word，reject 'Failed to convert html to docx: the conversion did not start in time'，於添加目錄時逾時者為'Failed to add the TOC: the conversion did not start in time'；一次轉檔於轉docx與更新目錄各等候一次，各自計時；有給時亦用於目錄(取代toc.queueTimeoutMs)，未給或非預期之輸入為不限等候(toc.queueTimeoutMs仍有效)，預設null
@@ -114,16 +122,17 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
     }
 
     //optMd2html
-    let optMd2html = snapOpt(rd('optMd2html', {}, (v) => isobj(v), 'an object'))
+    let optMd2html = fixPath(snapDeep(rd('optMd2html', {}, isPlainObj, 'a plain object')), 'imgFdLimit')
 
     //imgFdLimit之限定資料夾(true為md所在資料夾); 置於optMd2html展開之後, 其不得放寬
     let optLimit = {}
     if (imgFdLimit !== false) {
-        optLimit.imgFdLimit = imgFdLimit === true ? path.dirname(fpInMd) : imgFdLimit
+        optLimit.imgFdLimit = imgFdLimit === true ? path.dirname(fpInMd) : path.resolve(imgFdLimit)
     }
+    let isLimited = get(Object.assign(Object.create(null), optMd2html, optLimit), 'imgFdLimit', null) !== null //只以optMd2html給者亦為限定; 不採用原型上之同名鍵
 
     //optHtml2docx (取快照, 避免改動呼叫端物件)
-    let optHtml2docx = snapOpt(rd('optHtml2docx', {}, (v) => isobj(v), 'an object'))
+    let optHtml2docx = fixPath(snapDeep(rd('optHtml2docx', {}, isPlainObj, 'a plain object')), 'fpInTemp')
 
     //imgHeightReserveLines (未給時預設 4; 給 null 停用, 給其他值原樣交 w-html2docx 判斷, 其視無效值為不啟用)
     //why: 行格線模板(如 temp.docx)下 Word 將段落高進位為行距之整數倍, 原圖高上限(版心高之 0.937 倍)進位後擠掉其下之圖名,
@@ -136,9 +145,9 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
     //fpInTemp (未給則交由 w-html2docx 使用內建模板)
     let fpInTemp = rd('fpInTemp', '', (v) => isestr(v), 'a non-empty string')
 
-    //keepCaption, toc (true或設定物件才啟用)
-    let keepCaption = rd.read('keepCaption')
-    let toc = rd.read('toc')
+    //keepCaption, toc (false、true或設定物件); 與上列設定物件皆於首個await之前取快照, 呼叫端其後之改動不影響本次轉檔
+    let keepCaption = readSwitchOpt(rd, 'keepCaption')
+    let toc = readSwitchOpt(rd, 'toc')
 
     //queueTimeoutMs (每次等候Word之時限, null為不限)
     let queueTimeoutMs = readQueueTimeoutMs(rd)
@@ -153,7 +162,7 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
 
     //輸出位置之檢查, 先於建資料夾與任何寫入: 須可寫成檔案, 且不得與來源md、所用之模板、彼此為同一檔
     let temp = { name: 'the default template of w-html2docx', fp: '' }
-    if (isestr(optHtml2docx.fpInTemp)) {
+    if (Object.hasOwn(optHtml2docx, 'fpInTemp') && isestr(optHtml2docx.fpInTemp)) {
         temp = { name: fpInTemp !== '' ? 'opt.fpInTemp' : 'opt.optHtml2docx.fpInTemp', fp: path.resolve(optHtml2docx.fpInTemp) }
     }
     else {
@@ -177,8 +186,13 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
     //  與就位處同資料夾, 改名才能一次完成; 名稱取短(18字元), 因Word之完整路徑至多255字元
     let fpTmp = path.join(path.dirname(fpFinal), `wmd-${genID(9)}.docx`)
 
-    //fpsTmpSvg, 為data:之SVG所寫之系統暫存檔(各svg與供Word讀取之html)
-    let fpsTmpSvg = []
+    //fpsTmpWord, 供Word讀取之系統暫存檔(改寫後之html、由data:取出之svg、處理欄位後之模板)
+    let fpsTmpWord = []
+    let genFpWord = (ext) => {
+        let fp = genTmpFilePath(ext, { prefix: 'wmd2docx_' })
+        fpsTmpWord.push(fp)
+        return fp
+    }
 
     try {
 
@@ -202,10 +216,28 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
         }
         let sizeHtml = fs.statSync(fpOutHtml).size
 
-        //data:之SVG改為引用檔案, 另寫一份html供Word讀取(另存之fpOutHtml與sizeHtml不受影響); 沒有此類圖者照用原中介html
+        //模板內不可更新之欄位(如讀檔、連線、詢問), 於轉檔期間鎖定而保有原文字(規則帳本 R-FIELD-1); Word開啟模板時即可能更新, 故於此之前處理
+        let keepFields = null
+        if (temp.fp !== '') {
+            let r = null
+            try {
+                r = lockFields(new Uint8Array(fs.readFileSync(temp.fp)))
+            }
+            catch (err) {
+                //讀不出者照原模板交由Word判定
+            }
+            keepFields = get(r, 'keep', null)
+            if (keepFields !== null) {
+                optHtml2docx.fpInTemp = genFpWord('docx')
+                fs.writeFileSync(optHtml2docx.fpInTemp, r.u8)
+            }
+        }
+
+        //data:之SVG改為引用檔案, 欄位宣告加記號, 有改寫者另寫一份html供Word讀取(另存之fpOutHtml與sizeHtml不受影響), 沒有者照用原中介html
         //why: Word解析不到data:之SVG, 而內容不是SVG之檔則不報錯而成為破圖, 故先判斷內容再啟動Word(規則帳本 R-IMG-5)
         let fpHtmlWord = fpOutHtml
-        let rSvg = takeDataSvgs(await retryBusy(async () => fs.readFileSync(fpOutHtml, 'utf8')), () => genTmpFilePath('svg', { prefix: 'wmd2docx_' }))
+        let htmlOri = await retryBusy(async () => fs.readFileSync(fpOutHtml, 'utf8'))
+        let rSvg = takeDataSvgs(htmlOri, () => genFpWord('svg'))
         if (rSvg.svgs.length > 0) {
             let nBad = 0
             for (let v of rSvg.svgs) {
@@ -214,12 +246,18 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
             if (nBad > 0) {
                 return Promise.reject(`invalid md: ${nBad} SVG picture(s) given as data URIs can not be parsed as SVG`)
             }
-            fpHtmlWord = genTmpFilePath('html', { prefix: 'wmd2docx_' })
-            fpsTmpSvg = [fpHtmlWord, ...rSvg.svgs.map((v) => v.fp)]
             for (let v of rSvg.svgs) {
                 fs.writeFileSync(v.fp, v.buf)
             }
-            fs.writeFileSync(fpHtmlWord, rSvg.html, 'utf8')
+        }
+        let mark = get(keepFields, 'mark', genMark())
+        let htmlWord = markHtmlFields(rSvg.html, mark)
+        if (htmlWord !== rSvg.html) {
+            keepFields = keepFields ?? { mark, keys: null }
+        }
+        if (htmlWord !== htmlOri) {
+            fpHtmlWord = genFpWord('html')
+            fs.writeFileSync(fpHtmlWord, htmlWord, 'utf8')
         }
 
         //html -> docx(排隊逐一執行, 避免同時調用本機 Word)
@@ -249,15 +287,33 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
         if (!fsIsFile(fpTmp) || fs.statSync(fpTmp).size === 0) {
             return Promise.reject('docx was not generated: please make sure Microsoft Word is installed and no stale WINWORD process is locking the files')
         }
+
+        //解除欄位之鎖定與記號; 限定資源來源者另移除會讀檔、連線、詢問與不認得之欄位(md與模板皆可能帶入), 保留其結果文字
+        if (keepFields !== null || isLimited) {
+            try {
+                assertReadable(fpTmp, 'docx')
+                let b = fs.readFileSync(fpTmp)
+                let u8Ori = new Uint8Array(b.buffer, b.byteOffset, b.length) //共用同一份記憶體, docx可達數百MB
+                let u8 = keepFields !== null ? unlockFields(u8Ori, keepFields) : u8Ori
+                u8 = (isLimited ? dropFields(u8) : null) ?? u8
+                if (u8 !== u8Ori) {
+                    fs.writeFileSync(fpTmp, u8)
+                }
+            }
+            catch (err) {
+                return Promise.reject(`Failed to convert html to docx: can not restore the fields: ${toErrText(err)}`)
+            }
+        }
+
         //圖名表名與其圖表同頁(不依附目錄)
         //note: 於添加目錄之前獨立執行, 使目錄略過(文件無標題)或目錄之 keepWithObject 為 false 時仍套用; 兩者同開時目錄之同一處理遇已有之設定即原樣回傳
         let rKeep = null
-        if (keepCaption === true || isobj(keepCaption)) {
+        if (keepCaption !== false) {
             let msKeep = Date.now()
             let errKeep = null
             try {
                 assertReadable(fpTmp, 'docx') //整份讀入記憶體, 超過 fs.readFileSync 上限時於讀檔前以明確訊息拋出
-                let r = prepDocxKeep(new Uint8Array(fs.readFileSync(fpTmp)), isobj(keepCaption) ? keepCaption : {})
+                let r = prepDocxKeep(new Uint8Array(fs.readFileSync(fpTmp)), keepCaption)
                 if (r.info.changed) {
                     //以 wsemi fsWriteBufferAtomic 原子寫入(同夾暫存檔再改名, 占用類錯誤重試), 寫入中斷時不留半份 docx
                     let rw = fsWriteBufferAtomic(fpTmp, r.u8)
@@ -278,11 +334,11 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
         //添加目錄並重編頁碼
         //note: 須於轉檔佇列之外呼叫, addDocxToc 內部之 Word 更新另行排隊; 若於佇列內呼叫, 兩者互等而永不完成
         let rToc = null
-        if (toc === true || isobj(toc)) {
+        if (toc !== false) {
             let errToc = null
-            let optToc = isobj(toc) ? snapOpt(toc) : {}
+            let optToc = { ...toc } //true展開為{}, 即用預設
             if (queueTimeoutMs !== null) {
-                optToc = { ...optToc, queueTimeoutMs } //外層有給才取代toc內自給者
+                optToc.queueTimeoutMs = queueTimeoutMs //外層有給才取代toc內自給者
             }
             rToc = await addDocxToc(fpTmp, optToc)
                 .catch((err) => {
@@ -323,8 +379,10 @@ async function cvMdToDocx(fpInMd, fpOutDocx, opt = {}) {
         //刪除暫存 docx(成功時已改名就位而不存在, 視為已刪除; 被鎖就略過)
         fsDeleteFileSafe(fpTmp)
 
-        //刪除為data:之SVG所寫之暫存檔(被鎖就略過)
-        fpsTmpSvg.forEach((fp) => fsDeleteFileSafe(fp))
+        //刪除供Word讀取之暫存檔(被鎖就略過)
+        for (let fp of fpsTmpWord) {
+            fsDeleteFileSafe(fp)
+        }
 
         //刪除中介 html(使用者指定保留者不刪; 被鎖就略過, 留待系統暫存清理)
         if (!bKeepHtml && fsIsFile(fpOutHtml)) {

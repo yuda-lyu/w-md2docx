@@ -7,7 +7,7 @@ import { rndOf } from './tools/docxRandom.mjs'
 
 
 //規則帳本 R-IMG-4: 用戶端夾帶之圖與轉檔端實際引用之圖一致(載入w-md2html實際轉檔比對; 各寫法之逐案見unit-mdImgRefs)
-describe('mdImgRefs(與轉檔端比對)', function() {
+describe('readAssets(與轉檔端比對)', function() {
 
     let fdTmp = path.resolve('./test/_tmp/unit-mdImgRefsSame')
 
@@ -88,7 +88,7 @@ describe('mdImgRefs(與轉檔端比對)', function() {
             let fpMd = path.resolve(fdTmp, 'in.md')
             let fpHtml = path.resolve(fdTmp, 'out.html')
             fs.writeFileSync(fpMd, md, 'utf8')
-            let { assets, missing } = readAssets(md, fdTmp)
+            let { assets, missing } = await readAssets(md, fdTmp)
             let err = await WMd2html(fpMd, fpHtml, { imgConvertToBase64: false }).then(() => '', (e) => e.message)
             if (err !== '') {
                 let [head, ...fps] = err.split('\n')
@@ -134,7 +134,7 @@ describe('mdImgRefs(與轉檔端比對)', function() {
             let err = await WMd2html(fpMd, fpHtml, { imgConvertToBase64: false }).then(() => '', (e) => e.message)
             let pre = path.resolve(fdTmp, 'p') + path.sep
             let local = err !== '' ? err.split('\n').slice(1) : [...fs.readFileSync(fpHtml, 'utf8').matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g)].map((m) => m[1]).filter((v) => v.startsWith(pre))
-            let { assets, missing } = readAssets(md, fdTmp)
+            let { assets, missing } = await readAssets(md, fdTmp)
             let mine = [...assets.map((v) => v.path), ...missing].map((v) => path.resolve(fdTmp, v))
             assert.strict.deepEqual(local.filter((v) => !mine.includes(v)), [], `seed ${seed}\n${md}`)
             nLocal += local.length

@@ -268,8 +268,8 @@ describe('cvMdToDocx 輸出檔(假轉檔器, 不需Word)', function() {
             `out.push([o.err, o.opts, logs.filter((m) => m.startsWith('[w-md2docx cvMdToDocx]'))])`,
         ].join('\n')
         assert.strict.deepEqual(run(path.resolve(fdTmpRoot, 'opt-kind'), code), [[null, [{ imgHeightReserveLines: 4 }], [
-            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be an object, using the default',
-            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be an object, using the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be a plain object, using the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be a plain object, using the default',
         ]]])
     })
 

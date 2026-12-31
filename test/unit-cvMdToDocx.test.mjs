@@ -1,4 +1,5 @@
 import fs from 'fs'
+import http from 'http'
 import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
@@ -16,8 +17,9 @@ import { runExclusive } from '../src/utils.mjs'
 import hasWord from './tools/hasWord.mjs'
 import { BIN_ENSURE_TIMEOUT_MS, ensureHtmlToDocxBin } from './tools/binEnsure.mjs'
 import { wordPids, waitWordGone } from './tools/wordProcs.mjs'
+import startWordWatch from './tools/wordWatch.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
-import { parts, buildDocx, readPart, listParas } from './tools/docxFixture.mjs'
+import { parts, buildDocx, readPart, field, listFields, listParas } from './tools/docxFixture.mjs'
 import { genTallPng, getImgHeights, getFigurePages } from './tools/imgFixture.mjs'
 import { mkFixture, scanDocx, imgSrcs, nTmpHtmlOfThisProcess } from './tools/docxImg.mjs'
 import { sha, nTmpToc, bodyWord, snapPs1 } from './tools/tocFixture.mjs'
@@ -142,8 +144,8 @@ describe('cvMdToDocx 輸入檢查(不需Word)', function() {
         assert.strict.deepEqual(mine(), [])
         await assert.rejects(cvMdToDocx(fpMdMiss, fpOutMiss, { fpInTemp: 5, optMd2html: 'ZZECHO', optHtml2docx: 'ZZECHO', debug: true, funLog }), isReach)
         assert.strict.deepEqual(mine(), [
-            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be an object, using the default',
-            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be an object, using the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optMd2html: must be a plain object, using the default',
+            '[w-md2docx cvMdToDocx] invalid opt.optHtml2docx: must be a plain object, using the default',
             '[w-md2docx cvMdToDocx] invalid opt.fpInTemp: must be a non-empty string, using the default',
         ])
         assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)
@@ -494,7 +496,7 @@ describe('cvMdToDocx 實轉(需Windows+Microsoft Word)', function() {
             assert.strict.equal(hs.length, 4, name)
             assert.strict.equal(hs.every((h) => Math.abs(h - 611.5) < 0.05), true, `${name}: ${hs}`)
             //Word排版後各圖片段與其後之圖名(首行、末行)同頁
-            let pgs = getFigurePages(fpOut)
+            let pgs = await getFigurePages(fpOut)
             assert.strict.deepEqual(pgs.map((v) => v.img === v.capStart && v.img === v.capEnd), [true, true, true, true], `${name}: ${JSON.stringify(pgs)}`)
         }
     })
@@ -622,6 +624,131 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
         let ts = listParas(readPart(new Uint8Array(fs.readFileSync(fp)), 'word/document.xml')).map((p) => p.text)
         let at = (t) => ts.filter((v) => v.startsWith(t)).length
         assert.strict.deepEqual(['表01 版本紀錄', '圖01 架構', '圖02 流程', '表02 參數一覽', '表03 結果'].map(at), [1, 2, 2, 2, 2]) //正文與目錄各一, 封面之表名只有封面一處
+    })
+
+    //R-FIELD-1: Word 更新之對象為暫存檔, 檔名欄位一經更新即為暫存檔名, 故更新期間鎖定
+    it('檔名欄位: 本文、頁首、頁尾之FILENAME(含帶路徑者與其他欄位之內者)保有模板之文字, 且不留鎖定; 本文之其餘欄位照常更新', async function() {
+        if (!hasWord()) {
+            this.skip()
+        }
+        this.timeout(180000)
+        let { heading, body } = parts
+        let names = ['FILENAME', 'FILENAME \\p', 'INFO FILENAME']
+        let others = ['NUMPAGES', 'PAGE', 'DATE \\@ "yyyy"']
+        let nested = (w) => `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF 1 = 1 "</w:instrText></w:r>${field('FILENAME', `${w}-inner`)}<w:r><w:instrText xml:space="preserve">" "x" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${w}-outer</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`
+        let paras = (w) => [...names, ...others].map((c, i) => `<w:p>${field(c, `${w}-${i}`)}</w:p>`).join('') + nested(w)
+        let fpTemplate = path.resolve(fdTmp, 'name-tpl.docx')
+        deriveHfTemplate(path.resolve('./src/templates/temp.docx'), fpTemplate, { headers: { default: { xml: paras('hdr') } }, footers: { default: { xml: paras('ftr') } } })
+        let fp = path.resolve(fdTmp, 'name.docx')
+        fs.writeFileSync(fp, buildDocx(heading('第一章 緒論', 0, { pb: true }) + body('內容。') + paras('body'), { fpTemplate }))
+
+        let r = await addDocxToc(fp)
+        assert.strict.equal(r.toc, 1)
+        let z = unzipSync(new Uint8Array(fs.readFileSync(fp)))
+        let year = String(new Date().getFullYear())
+        let found = []
+        for (let k of Object.keys(z).filter((k) => /^word\/(document|header\d*|footer\d*)\.xml$/.test(k))) {
+            let s = strFromU8(z[k])
+            assert.strict.equal(/wmd2docx_toc_/i.test(s), false, k) //任一處皆無暫存檔名
+            assert.strict.equal(/w:fldLock=/.test(s), false, k) //日後於 Word 內仍可更新
+            let fields = listFields(s)
+            let at = (c) => fields.filter((f) => f.code === c).map((f) => f.text)
+            for (let w of ['body', 'hdr', 'ftr'].filter((w) => at('FILENAME').includes(`${w}-0`))) {
+                found.push(w)
+                assert.strict.deepEqual(at('FILENAME'), [`${w}-0`, `${w}-inner`], k)
+                assert.strict.deepEqual(at('FILENAME \\p'), [`${w}-1`], k)
+                assert.strict.deepEqual(at('INFO FILENAME'), [`${w}-2`], k)
+                if (w === 'body') { //頁首頁尾之頁碼類欄位由 Word 於顯示時計算, 檔內可留模板之文字
+                    assert.strict.deepEqual([...at('NUMPAGES'), ...at('PAGE')].map((v) => /^\d+$/.test(v)), [true, true], k)
+                    assert.strict.deepEqual(at('DATE \\@ "yyyy"'), [year], k)
+                }
+            }
+        }
+        assert.strict.deepEqual([...new Set(found)].sort(), ['body', 'ftr', 'hdr'])
+    })
+
+    //R-FIELD-1: 模板與md所帶之欄位, 於第一段轉檔與目錄更新兩階段皆只更新只用文件自身內容者; 讀檔、連線、詢問者不執行, 會帶出主機資料者保有原文字
+    //  看門狗(startWordWatch)結束因對話框而停住之Word, 使失敗時不致等到時限
+    it('模板與md所帶之讀檔、連線、詢問與主機資料之欄位(cvMdToDocx, toc:true): 時限內完成, 不連線、不顯示視窗, 保有原文字且不留鎖定與記號; 限定資源來源者移除讀檔等欄位而保留文字', async function() {
+        if (!hasWord()) {
+            this.skip()
+        }
+        this.timeout(BIN_ENSURE_TIMEOUT_MS + 180000)
+        await ensureHtmlToDocxBin()
+        let before = wordPids()
+        let hits = []
+        let sv = http.createServer((req, res) => {
+            hits.push(req.url)
+            res.end()
+        })
+        await new Promise((resolve) => sv.listen(0, '127.0.0.1', resolve))
+        let watch = await startWordWatch()
+        try {
+            let url = `http://127.0.0.1:${sv.address().port}`
+            let fpOther = path.resolve(fdTmp, 'other.docx')
+            fs.writeFileSync(fpOther, buildDocx(parts.body('OTHERDOC')))
+            let fp2 = fpOther.replace(/\\/g, '\\\\')
+            let bans = [`INCLUDEPICTURE "${url}/a.png" \\d`, `INCLUDETEXT "${fp2}"`, `LINK Word.Document.12 "${fp2}" "" \\a \\t`, 'FILLIN "q"']
+            let codes = [...bans, 'AUTHOR', 'USERNAME', 'TEMPLATE \\p', '= 1 + 2']
+            let texts = [...codes.slice(0, -1).map((c, i) => `KEEP${i}`), '3']
+
+            //模板: 本文與頁尾各有全部欄位, 並有更新標示與整份文件之開檔更新設定
+            let fpTpl = path.resolve(fdTmp, 'fields-tpl.docx')
+            let z = unzipSync(new Uint8Array(fs.readFileSync('./src/templates/temp.docx')))
+            let paras = codes.map((c, i) => `<w:p>${field(c, `KEEP${i}`)}</w:p>`).join('').replaceAll('w:fldCharType="begin"', 'w:fldCharType="begin" w:dirty="true"')
+            for (let [k, re, to] of [
+                ['word/document.xml', /<w:body>/, `$&${paras}`],
+                ['word/footer1.xml', /<\/w:ftr>/, `${paras}$&`],
+                ['word/settings.xml', /<w:settings\b[^>]*>/, '$&<w:updateFields w:val="true"/>'],
+            ]) {
+                z[k] = strToU8(strFromU8(z[k]).replace(re, to.replace(/\$(?!&)/g, '$$$$')))
+            }
+            fs.writeFileSync(fpTpl, zipSync(z))
+
+            //md: 同一批欄位以html之style宣告; 反斜線以字元參照寫入
+            let html = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/\\/g, '&#92;')
+            let mdFields = codes.map((c, i) => `<p><span style="mso-element:field-begin"></span> ${html(c)} <span style="mso-element:field-separator"></span>KEEP${i}<span style="mso-element:field-end"></span></p>`).join('\n\n')
+            let fpMdA = path.resolve(fdTmp, 'fields-a.md')
+            let fpMdB = path.resolve(fdTmp, 'fields-b.md')
+            fs.writeFileSync(fpMdA, '# 第一章\n\n內容。\n')
+            fs.writeFileSync(fpMdB, `# 第一章\n\n${mdFields}\n\n內容。\n`)
+
+            for (let [name, fpMd, opt] of [
+                ['template', fpMdA, { fpInTemp: fpTpl }],
+                ['md', fpMdB, { fpInTemp: './src/templates/temp.docx' }],
+                ['both, imgFdLimit', fpMdB, { fpInTemp: fpTpl, imgFdLimit: true }],
+            ]) {
+                let fpOut = path.resolve(fdTmp, 'fields-out.docx')
+                let t0 = Date.now()
+                let r = await cvMdToDocx(fpMd, fpOut, { ...opt, toc: true, optHtml2docx: { timeout: 60000 } }).catch((err) => err)
+                assert.strict.deepEqual([watch.take(), hits], [[], []], name) //沒有停住之視窗, 沒有連線
+                assert.strict.equal(r?.toc?.toc, 1, `${name}: ${typeof r === 'string' ? r.slice(0, 300) : ''}`)
+                assert.strict.equal(Date.now() - t0 < 60000, true, name)
+                let z = unzipSync(new Uint8Array(fs.readFileSync(fpOut)))
+                let nPart = 0
+                for (let k of Object.keys(z).filter((k) => /^word\/(document|footer\d*)\.xml$/.test(k))) {
+                    let s = strFromU8(z[k])
+                    assert.strict.equal(/fldLock=|\bW[0-9A-Za-z]{12}\b|OTHERDOC/.test(s), false, `${name} ${k}`)
+                    if (!s.includes('KEEP0')) {
+                        continue
+                    }
+                    nPart++
+                    let nTimes = name.startsWith('both') && k === 'word/document.xml' ? 2 : 1
+                    let isLimit = Object.hasOwn(opt, 'imgFdLimit')
+                    let fields = listFields(s).filter((f) => codes.includes(f.code))
+                    let want = codes.map((c, i) => ({ code: c, text: texts[i] })).slice(isLimit ? bans.length : 0)
+                    assert.strict.deepEqual(fields, Array(nTimes).fill(want).flat(), `${name} ${k}`)
+                    assert.strict.deepEqual(texts.slice(0, -1).map((v) => s.split(`>${v}<`).length - 1), Array(texts.length - 1).fill(nTimes), `${name} ${k}`) //移除欄位者文字仍在
+                }
+                assert.strict.equal(nPart, name === 'md' ? 1 : 2, name)
+            }
+        }
+        finally {
+            watch.stop()
+            sv.closeAllConnections()
+            sv.close()
+        }
+        assert.strict.deepEqual(await waitWordGone(before), [])
     })
 
     //MD-D3(MD22) 接線: opt.timeoutMs 交給 Word 更新; 逾時由 execProcess 結束 powershell.exe, 1 毫秒時腳本尚未啟動 Word

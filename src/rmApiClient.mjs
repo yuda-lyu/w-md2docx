@@ -5,6 +5,7 @@ import get from 'lodash-es/get.js'
 import isstr from 'wsemi/src/isstr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isHttpUrl from 'wsemi/src/isHttpUrl.mjs'
@@ -17,8 +18,8 @@ import strOneline from 'wsemi/src/strOneline.mjs'
 import pmRetry from 'wsemi/src/pmRetry.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
-import scanImgRefs from './mdImgRefs.mjs'
-import { toErrText, toSafeName, snapOpt, chkOutsApart } from './utils.mjs'
+import getImgRefs from 'w-md2html/src/getImgRefs.mjs' //不匯入整個w-md2html, 使用戶端只載入判讀所需者
+import { toErrText, toSafeName, snapOpt, readSwitchOpt, chkOutsApart } from './utils.mjs'
 
 
 //hostDef, portDef: 服務位置預設值(與 rmApiServer 預設埠一致)
@@ -210,32 +211,35 @@ let isAbsPath = (p) => path.win32.isAbsolute(p) || path.posix.isAbsolute(p) || /
 /**
  * 掃描Markdown內引用之本機相對路徑圖片
  *
- * 以與轉檔端相同之Markdown解析器判讀，與轉檔時實際引用之圖片一致：涵蓋md圖片語法(行內、角括號、參照式)與html之img標籤(src可無引號)，程式碼、註解與數學式內之同形文字不算；排除網路位址、data等協定、錨點與絕對路徑。引用原樣回傳，不解碼、不去除查詢字串與錨點。
+ * 以w-md2html之getImgRefs判讀，即轉檔時所用之同一段程式，故與轉檔時實際引用之圖片一致：涵蓋md圖片語法(行內、角括號、參照式)與html之img標籤(src可無引號)，圖表編號為取代後者，程式碼、註解與數學式內之同形文字不算；排除網路位址、data等協定、錨點與絕對路徑。引用原樣回傳，不解碼、不去除查詢字串與錨點、不取代'{title}'。
  *
- * @param {String} md 輸入Markdown內容字串
- * @returns {Array} 回傳相對路徑字串陣列(已去重)，html之img標籤所引用者在前
+ * @param {String} md 輸入Markdown內容字串，非字串者視為沒有引用
+ * @returns {Promise} 回傳Promise，resolve回傳相對路徑字串陣列(已去重)，依輸出文件之出現順序
  * @example
  *
- * console.log(scanAssetPaths('![a](pics/a.png)\n<img src="pics/b.png" />\n![c](https://x.com/c.png)'))
- * // => [ 'pics/b.png', 'pics/a.png' ]
+ * console.log(await scanAssetPaths('![a](pics/a.png)\n<img src="pics/b.png" />\n![c](https://x.com/c.png)'))
+ * // => [ 'pics/a.png', 'pics/b.png' ]
  *
  */
-function scanAssetPaths(md) {
-    return scanImgRefs(md).filter((ref) => {
-        //網路位址等協定(至少2字元)、協定相對與錨點不需夾帶, 判定同轉檔端
-        if (ref === '' || /^(?:[A-Za-z][A-Za-z0-9+.-]+:|\/\/|#)/.test(ref)) {
-            return false
-        }
-        return !candsOf(ref).some(isAbsPath)
-    })
+async function scanAssetPaths(md) {
+    if (!isstr(md)) {
+        return []
+    }
+    let refs = (await getImgRefs(md)).map((v) => v.ref)
+    //網路位址等協定(至少2字元)、協定相對與錨點不需夾帶, 判定同轉檔端
+    return refs.filter((ref) => !/^(?:[A-Za-z][A-Za-z0-9+.-]+:|\/\/|#)/.test(ref) && !candsOf(ref).some(isAbsPath))
 }
 
 
+//fillTitle: 取將引用內之'{title}'換成title之函數
+let fillTitle = (title) => (ref) => ref.replaceAll('{title}', () => title)
+
+
 //readAssetsCore: 同readAssets; fillLocal、fillSent將引用內之'{title}'換成本機、服務端之來源檔名(轉檔端於解析圖片路徑前亦如此取代)
-function readAssetsCore(md, dirMd, fillLocal, fillSent) {
+async function readAssetsCore(md, dirMd, fillLocal, fillSent) {
     let assets = []
     let missing = []
-    for (let ref of scanAssetPaths(md)) {
+    for (let ref of await scanAssetPaths(md)) {
 
         //實體檔, 原字串與解碼後字串皆嘗試, 跟進連結(指向一般檔案者)
         let fpHit = candsOf(fillLocal(ref))
@@ -259,19 +263,29 @@ function readAssetsCore(md, dirMd, fillLocal, fillSent) {
 /**
  * 讀取Markdown引用之資產檔並轉base64
  *
- * path一律回傳md內之原字串(服務端據以還原相對路徑)；實體檔則原字串與URL解碼後字串皆嘗試，為連結者讀其所指之檔。絕對路徑(含以反斜線開頭者)不讀取、不夾帶。
+ * path一律回傳md內之原字串(服務端據以還原相對路徑)；實體檔則原字串與URL解碼後字串皆嘗試，為連結者讀其所指之檔。絕對路徑(含以反斜線開頭者)不讀取、不夾帶。各項次序同scanAssetPaths。引用內之'{title}'(轉檔時為來源檔名)須給opt.title才取代。
  *
- * @param {String} md 輸入Markdown內容字串
- * @param {String} dirMd 輸入Markdown所在資料夾位置字串，相對路徑以此為基準
- * @returns {Object} 回傳{assets,missing}，assets為[{path,base64}]，missing為找不到之相對路徑陣列
+ * @param {String} md 輸入Markdown內容字串，非字串者視為沒有引用
+ * @param {String} [dirMd='.'] 輸入Markdown所在資料夾位置字串，相對路徑以此為基準，未給或非有效字串則用工作目錄，預設'.'
+ * @param {Object} [opt={}] 輸入設定物件，須為一般物件，給了而非一般物件時reject 'invalid opt: must be a readable object'，預設{}
+ * @param {String} [opt.title=''] 輸入取代引用內'{title}'之來源檔名字串(不含副檔名)，讀檔時用此名稱，回傳之path則用經utils之toSafeName處理者，即以此名稱為name送往服務端時轉檔端所用者；未給則不取代，預設''
+ * @returns {Promise} 回傳Promise，resolve回傳{assets,missing}，assets為[{path,base64}]，missing為找不到之相對路徑陣列
  * @example
  *
- * let { assets, missing } = readAssets('![a](pics/a.png)', './report')
+ * let { assets, missing } = await readAssets('![a](pics/a.png)', './report')
  * // => { assets: [ { path: 'pics/a.png', base64: '…' } ], missing: [] }
  *
  */
-function readAssets(md, dirMd) {
-    return readAssetsCore(md, isestr(dirMd) ? dirMd : '.', (v) => v, (v) => v)
+async function readAssets(md, dirMd, opt = {}) {
+    dirMd = path.resolve(isestr(dirMd) ? dirMd : '.')
+    let title = ''
+    try {
+        title = getOptReader('w-md2docx rmApiClient readAssets', opt).strict('title', '', isstr, 'a string')
+    }
+    catch (err) {
+        return Promise.reject(toErrText(err))
+    }
+    return title === '' ? readAssetsCore(md, dirMd, (v) => v, (v) => v) : readAssetsCore(md, dirMd, fillTitle(title), fillTitle(toSafeName(title)))
 }
 
 
@@ -279,8 +293,9 @@ function readAssets(md, dirMd) {
  * 將本機Markdown檔送至轉檔服務，取回並寫出Html與(或)Docx
  *
  * 供無Microsoft Word之機器產製docx：讀取本機md與其引用之圖片，送至rmApiServer轉檔後寫回本機。連線層失敗會自動重試，讀取回應時斷線者亦同；逾時與HTTP錯誤不重試。重試不會在服務端留下未取走之結果，惟服務端已受理之轉檔仍會做完。
- * md引用之圖片以與轉檔端相同之解析器判讀(見scanAssetPaths)；絕對路徑(含以反斜線開頭者)不讀取、不夾帶。
- * 輸出位置(含未給時由md檔名推得者)不得與fpInMd、fpInTemp或彼此為同一檔(依實際位置判定，含大小寫、上層路徑、短檔名、連結與硬連結)，違者reject，如'invalid opt.fpOutDocx: must not be the same file as opt.fpInMd'，不送出請求也不寫檔。各產物皆有內容才開始寫檔，缺其一者既有之檔皆不變。
+ * md引用之圖片以轉檔端所用之同一段程式判讀(見scanAssetPaths)；絕對路徑(含以反斜線開頭者)不讀取、不夾帶。
+ * 設定物件(optMd2html、optHtml2docx、keepCaption、toc)須為一般物件(原型為Object.prototype或null)，類別實例與自訂原型之物件視為無效而不送出，opt.debug為true時警告；其內容於呼叫當下取快照，其後之改動不影響本次轉檔。
+ * 輸出位置(含未給時推得者)不得與fpInMd、fpInTemp或彼此為同一檔(依實際位置判定，含大小寫、上層路徑、短檔名、連結與硬連結)，違者reject，如'invalid opt.fpOutDocx: must not be the same file as opt.fpInMd'，不送出請求也不寫檔。各產物皆有內容才開始寫檔，缺其一者既有之檔皆不變。
  * 服務端只接受md引用所夾帶之本機相對路徑圖檔、data:與錨點：以網址或絕對路徑引用之圖片(本函數不夾帶)、以..跳出md所在資料夾之相對路徑，服務端回400而reject。
  * opt須為一般物件(只讀其自有屬性)，給了而非一般物件即reject'invalid opt: must be a readable object'；fpOutDocx、fpOutHtml給了而無效(非字串、全空白、含NUL)即reject，不送出請求也不寫檔，不改用預設位置；url、port與環境變數WMD2DOCX_PORT給了而無效即reject且不連線(訊息不含傳入之值)；服務網址帶帳密(user:password@)者同樣reject且不連線(認證請用opt.token)；reject訊息與重試提示(console.log)中之服務網址一律經遮罩(如'http://***')。
  *
@@ -289,14 +304,14 @@ function readAssets(md, dirMd) {
  * @param {Integer} [opt.port=22000] 輸入服務埠號，1至65535之整數(可為數字字串)，給了而無效即reject'invalid opt.port: must be an integer from 1 to 65535'；未給則取環境變數WMD2DOCX_PORT(空字串視為未設，非空而無效即reject'invalid WMD2DOCX_PORT: must be an integer from 1 to 65535')，再無則用22000，預設22000
  * @param {String} [opt.url=''] 輸入服務完整位址字串(如'https://host/prefix')，須為http或https網址，給予時覆寫host與port，給了而無效即reject'invalid opt.url: must be an http or https URL'，帶帳密即reject'invalid opt.url: must not contain a username or password'，''視為未給，預設''
  * @param {String} opt.fpInMd 輸入來源Markdown檔位置字串，可以是指向檔案之連結
- * @param {String} [opt.fpOutDocx=''] 輸入轉出Docx檔位置字串，未給(含undefined、null)或''且fpOutHtml亦同時，於md旁產出同名docx(既有之同名檔會被取代)，給了而無效即reject'invalid opt.fpOutDocx: must be a non-blank path string without NUL (or an empty string for the default)'，預設''
+ * @param {String} [opt.fpOutDocx=''] 輸入轉出Docx檔位置字串，未給(含undefined、null)或''且fpOutHtml亦同時，於md旁產出docx(既有之同名檔會被取代)，檔名主體為opt.name經utils之toSafeName處理者，未給opt.name則與md同名，給了而無效即reject'invalid opt.fpOutDocx: must be a non-blank path string without NUL (or an empty string for the default)'，預設''
  * @param {String} [opt.fpOutHtml=''] 輸入轉出Html檔位置字串，未給(含undefined、null)或''為不產出html，給了而無效即reject'invalid opt.fpOutHtml: must be a non-blank path string without NUL (or an empty string for the default)'，預設''
  * @param {String} [opt.fpInTemp=''] 輸入本機Docx模板檔位置字串，可以是指向檔案之連結，給予時以base64夾帶至服務端，預設''
  * @param {String} [opt.templateName=''] 輸入服務端模板檔名字串，須恰為health回傳之templates其中之一，否則服務端回400而reject；給了而非字串即reject'invalid opt.templateName: must be a string'且不連線；''為服務端之預設模板，預設''
- * @param {String} [opt.name=''] 輸入輸出檔名主體字串，未給則取md檔名，預設''
+ * @param {String} [opt.name=''] 輸入輸出檔名主體字串，送往服務端供其命名與取代md內之'{title}'，fpOutDocx與fpOutHtml皆未給時亦為寫出之檔名(見fpOutDocx)，未給則取md檔名，預設''
  * @param {String} [opt.token=''] 輸入x-api-token字串，去除前後空白後送出，全空白視為未給，未給則取環境變數WMD2DOCX_TOKEN(同樣去除前後空白)，預設''
- * @param {Object} [opt.optMd2html] 輸入傳予w-md2html之設定物件
- * @param {Object} [opt.optHtml2docx] 輸入傳予w-html2docx之設定物件，其imgHeightReserveLines未給時由服務端預設4(行格線模板之圖片下方預留格數，給null停用，見cvMdToDocx)
+ * @param {Object} [opt.optMd2html] 輸入傳予w-md2html之設定物件，須為一般物件
+ * @param {Object} [opt.optHtml2docx] 輸入傳予w-html2docx之設定物件，須為一般物件，其imgHeightReserveLines未給時由服務端預設4(行格線模板之圖片下方預留格數，給null停用，見cvMdToDocx)
  * @param {Boolean|Object} [opt.keepCaption=false] 輸入是否於服務端使圖名、表名與其圖、表同頁(true或{labels})；有產出docx而服務端回應未帶其結果時(服務端版本不支援)reject且不寫檔，預設false
  * @param {Boolean|Object} [opt.toc=false] 輸入是否於服務端添加章節目錄、圖目錄、表目錄並重編頁碼(true或addDocxToc之設定物件，其timeoutMs由服務端決定而不採用)；有產出docx而服務端回應未帶目錄結果時(服務端版本不支援)reject且不寫檔，預設false
  * @param {Integer} [opt.timeoutMs=600000] 輸入逾時毫秒數，1至2147483647之整數，非預期之值(0、小數、超過計時器上限、非數字)採預設，轉檔含Word啟動故預設10分鐘，預設600000
@@ -354,12 +369,19 @@ async function cvMdTo(opt = {}) {
         fpInTemp = path.resolve(fpInTemp)
     }
 
+    //name (輸出檔名主體, 未指定則取 md 檔名)
+    let nameMd = path.basename(fpInMd).replace(/\.md$/i, '')
+    let name = rd('name', '', isestr)
+
     //fpOutDocx, fpOutHtml
     fpOutDocx = fpOutDocx !== '' ? path.resolve(fpOutDocx) : ''
     fpOutHtml = fpOutHtml !== '' ? path.resolve(fpOutHtml) : ''
     if (fpOutDocx === '' && fpOutHtml === '') {
-        //未指定輸出時, 預設於 md 旁產出同名 docx
-        fpOutDocx = path.resolve(path.dirname(fpInMd), `${path.basename(fpInMd).replace(/\.md$/i, '')}.docx`)
+        //未指定輸出時, 預設於 md 旁產出 docx: 有給name者以服務端所用之檔名主體命名, 未給者與md同名
+        fpOutDocx = path.resolve(path.dirname(fpInMd), `${name !== '' ? toSafeName(name) : nameMd}.docx`)
+    }
+    if (name === '') {
+        name = nameMd
     }
 
     //輸出位置(含上列推得者)不得與來源md、模板、彼此為同一檔, 先於連線與寫檔檢查
@@ -380,16 +402,31 @@ async function cvMdTo(opt = {}) {
         out = 'html'
     }
 
-    //name (輸出檔名主體, 未指定則取 md 檔名)
-    let name = rd('name', '', isestr)
-    if (name === '') {
-        name = path.basename(fpInMd).replace(/\.md$/i, '')
+    //cOpt (各設定物件, 於首個await之前轉為JSON即取得快照, 呼叫端其後之改動不影響本次轉檔; 轉不成者為'', 於缺圖等檢查之後組cBody時回報)
+    //  設定物件內層之值讀取拋錯、循環引用等即轉不成
+    let optMd2html = rd('optMd2html', null, isPlainObj, 'a plain object')
+    let optHtml2docx = rd('optHtml2docx', null, isPlainObj, 'a plain object')
+    let keepCaption = readSwitchOpt(rd, 'keepCaption')
+    let toc = readSwitchOpt(rd, 'toc')
+    let needKeep = keepCaption !== false
+    let needToc = toc !== false
+    let cOpt = ''
+    try {
+        cOpt = JSON.stringify({
+            ...(optMd2html !== null ? { optMd2html: snapOpt(optMd2html) } : {}),
+            ...(optHtml2docx !== null ? { optHtml2docx: snapOpt(optHtml2docx) } : {}),
+            ...(templateName !== '' ? { templateName } : {}),
+            ...(needKeep ? { keepCaption } : {}),
+            ...(needToc ? { toc } : {}),
+        })
+    }
+    catch (err) {
+        //見下方cBody
     }
 
     //md 與資產
     let md = fs.readFileSync(fpInMd, 'utf8')
-    let fill = (title) => (ref) => ref.replaceAll('{title}', () => title)
-    let { assets, missing } = readAssetsCore(md, path.dirname(fpInMd), fill(path.parse(fpInMd).name), fill(toSafeName(name)))
+    let { assets, missing } = await readAssetsCore(md, path.dirname(fpInMd), fillTitle(path.parse(fpInMd).name), fillTitle(toSafeName(name)))
     if (missing.length > 0) {
         //why: 轉檔端(w-md2html)對缺圖一律 reject, 本機先擋下可省去夾帶其餘資產之上傳
         return Promise.reject(`${missing.length} asset file(s) referenced in md do not exist: ${missing.join(', ')}`)
@@ -401,27 +438,6 @@ async function cvMdTo(opt = {}) {
         name,
         out,
         assets,
-    }
-    let optMd2html = rd('optMd2html', null, isobj)
-    if (optMd2html !== null) {
-        body.optMd2html = snapOpt(optMd2html)
-    }
-    let optHtml2docx = rd('optHtml2docx', null, isobj)
-    if (optHtml2docx !== null) {
-        body.optHtml2docx = snapOpt(optHtml2docx)
-    }
-    if (templateName !== '') {
-        body.templateName = templateName
-    }
-    let keepCaption = rd.read('keepCaption')
-    let needKeep = (keepCaption === true || isobj(keepCaption))
-    if (needKeep) {
-        body.keepCaption = isobj(keepCaption) ? snapOpt(keepCaption) : true
-    }
-    let toc = rd.read('toc')
-    let needToc = (toc === true || isobj(toc))
-    if (needToc) {
-        body.toc = isobj(toc) ? snapOpt(toc) : true
     }
     if (fpInTemp !== '') {
         if (!fsIsFile(fpInTemp, { followLink: true })) {
@@ -443,10 +459,10 @@ async function cvMdTo(opt = {}) {
     //     重試不會在服務端留下未取走之結果: 服務端於同一請求內回覆結果, 回覆前即刪除該次之作業夾, 沒有另行保存待領之結果(見cvMdTo.mjs)
     let cBody = ''
     try {
-        cBody = JSON.stringify(body)
+        cBody = JSON.stringify({ ...body, ...JSON.parse(cOpt) })
     }
     catch (err) {
-        return Promise.reject('invalid opt: must be serializable as JSON') //設定物件內層之值讀取拋錯、循環引用等; 原錯誤可能含使用端內容故不傳出
+        return Promise.reject('invalid opt: must be serializable as JSON') //上列cOpt轉不成(為''), 或整份內容過大; 原錯誤可能含使用端內容故不傳出
     }
     let res = null
     try {

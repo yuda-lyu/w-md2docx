@@ -7,7 +7,7 @@
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
 | `rulebook_convert.md` | 轉檔之中介 html 與圖、圖引用清單、`data:` 之 SVG、成品之寫出與輸出位置、改寫 docx 之 XML、大小上限、轉檔器診斷、失敗訊息之提示 | 一:R-IMG-1~5、R-OUT-1~2、R-XML-1、R-LIM-1~2、R-DIAG-1~2、R-HINT-1 |
-| `rulebook_env.md` | 驅動 Word 之腳本、模板與樣式名稱、封面節與頁碼、目錄之範圍與圖表編號 | 一:R-AV-1、R-TPL-1~2、R-TOC-1 |
+| `rulebook_env.md` | 驅動 Word 之腳本、欄位之更新、模板與樣式名稱、封面節與頁碼、目錄之範圍與圖表編號 | 一:R-AV-1、R-FIELD-1、R-TPL-1~2、R-TOC-1 |
 | `rulebook_test.md` | 啟動 Word 之測試、轉檔器之取得、共用伺服器之請求、改動範圍對照 | 一:R-TEST-1~3;二、改動範圍 → 測試檔對照 |
-| `rulebook_security.md` | 服務端與用戶端之輸入檢查、錯誤訊息、權杖、資產名稱、用戶端之嘗試 | 一:R-SEC-*、R-ASSET-1、R-NET-1 |
+| `rulebook_security.md` | 服務端與用戶端之輸入檢查、錯誤訊息、權杖、資產名稱、相對路徑、用戶端之嘗試 | 一:R-SEC-*、R-ASSET-1、R-CWD-1、R-NET-1 |
 | `rulebook_limit.md` | 服務端之受理、等候與使用 Word 之上限、殘留之清理、破壞性變更與已知限制 | 一:R-LIM-3~6;三、破壞性變更紀錄;四、已知限制(不修,留待另案) |

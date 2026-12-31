@@ -3,6 +3,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx } from './docxXml.mjs'
 import { labelsDef, normLabels, hasObj, findCaptions, warnCapsLike, addKeepLines, addKeepNext, planKeepNext } from './docxKeep.mjs'
@@ -42,7 +43,7 @@ function normTocOpt(opt = {}) {
     let labels = normLabels(rd.read('labels'))
 
     //titles
-    let rdTitles = getOptReader('w-md2docx normTocOpt titles', rd('titles', {}, (v) => isobj(v), 'an object'))
+    let rdTitles = getOptReader('w-md2docx normTocOpt titles', rd('titles', {}, isPlainObj, 'a plain object'))
     let titles = {}
     for (let k of ['toc', 'fig', 'tab']) {
         titles[k] = rdTitles(k, tocDef.titles[k], isestr, 'a non-empty string')

@@ -41,12 +41,13 @@
 - 工作資料夾與模板資料夾本身可以是目錄連結:`cleanWorkDir` 與 `listTemplates` 之 `fsIsFolder` 給 `{ followLink: true }`.wsemi 之 `fsIsFolder` 預設不跟進連結,未給者整夾不清理、模板清單為空,而且沒有任何提示.
 - `rmApiServer` 於啟動時與其後每小時各清理一次.啟動時失敗者拋錯而不能啟動;每小時之回調自行接住拋錯,記一則 `[w-md2docx rmApiServer] cleanup failed`(R-SEC-6),下一小時再試.why:計時器回調之拋錯無人接住,會結束整個行程.
 - 改 `job_`、`tmpl_` 之命名或升 wsemi 而 `genID`、`genTmpFilePath` 之格式改變時,舊格式須併入 `kindOfWorkName`,舊版留下者才清得掉.
+- `listTemplates` 只列檔案(`fsIsFile` 給 `{ followLink: true }`),列出者與可指定者為同一集合(2026-12-31,mx2009;測試:`api-rmApiServerTemplate`〈模板夾內…〉2 案).
 - 盤點:Grep `job_|tmpl_` `src/`,產生與辨認只在 `utils.mjs` 之上述三個函數(`transErrAsset` 由訊息內之路徑找作業夾者除外);Grep `cleanWorkDir\(|genFpTmpl\(|genJobName\(` `src/`,呼叫處為 `rmApiServer.mjs` 之清理 2 處與暫存模板 1 處、`cvMdTo.mjs` 之作業夾 1 處;Grep `fsIsFolder\((dirWork|dirTemplates)` `src/`,2 處皆給 `followLink`.
 - 測試:`unit-utils`〈cleanWorkDir〉(相近名稱之檔案與資料夾各一輪、種類不符、舊命名、產生與辨認互相釘住、工作夾為連結、個別項目暫時刪不掉);`api-rmApiServerLimit`〈殘留之清理〉(啟動與每小時之接線、失敗後服務照常、工作夾與模板夾為連結).
 
 ## 三、破壞性變更紀錄
 
-見 `README.md`〈Breaking changes〉(前輪:中介 html 不自足、內嵌圖之格式與尺寸、缺圖一律 reject 與 `allowMissingAssets` 移除、解析不到之圖 reject、`cvMdTo` 回傳自足 html、`checkDocxReady` 改 async 與 `getFpExe` 移除、硬上限之明確錯誤;md96:`toc.titleStyle` 預設改為中性之 `報告目錄標題`、原模板移除並改附中性 `temp.docx`,見 R-TPL-1;md1069:README 第 10~16 項,服務端與用戶端給了而無效之 opt 改拒、請求白名單、base64 嚴格、訊息不含值與 500 固定訊息、暫存檔與工作夾命名,見 R-SEC-1~4;md1080:README 第 17~21 項,服務端拒夾外資源引用、請求之 `keepWork` 忽略、selftest 固定訊息、日誌只含固定詞彙、settings 之權杖遮罩、用戶端拒帶帳密之網址、`cvMdToDocx` 之 opt 檢查、w-md2html 1.1.80,見 R-SEC-2、3、5、6;gm1531:README 第 25~46 項,請求改由關卡檢查、失敗之回覆形狀統一、受理與等候與使用 Word 之上限、紀錄之標籤與摘要、檔名與附檔標頭、缺圖改列於 `missing`、清理只刪本套件所寫出者、不處理範圍請求、用戶端顯示服務端文字前先遮罩並壓成單行、用戶端拒無效之寫出位置、目錄以改名取代原檔、`cvMdTo` 之 `out` 之警告文字,見 R-SEC-2、3、4、6、7,R-OUT-1 與 R-LIM-3~6;md1813:README 第 47~57 項,`fpOutDocx`、`fpOutHtml` 不得與輸入或彼此為同一檔、失敗時輸出位置維持原狀、圖清單之判讀、絕對路徑之圖不讀不夾帶、`templateName` 須恰為清單內之名稱、`health` 對非成功之回應 reject、資產名稱、`imgFdLimit` 之檢查、`data:` 之 SVG、正文頁碼為阿拉伯數字、編號前導零與目錄範圍,見 R-OUT-1~2、R-IMG-4~5、R-ASSET-1、R-NET-1、R-SEC-2、R-TPL-2、R-TOC-1).
+見 `README.md`〈Breaking changes〉(前輪:中介 html 不自足、內嵌圖之格式與尺寸、缺圖一律 reject 與 `allowMissingAssets` 移除、解析不到之圖 reject、`cvMdTo` 回傳自足 html、`checkDocxReady` 改 async 與 `getFpExe` 移除、硬上限之明確錯誤;md96:`toc.titleStyle` 預設改為中性之 `報告目錄標題`、原模板移除並改附中性 `temp.docx`,見 R-TPL-1;md1069:README 第 10~16 項,服務端與用戶端給了而無效之 opt 改拒、請求白名單、base64 嚴格、訊息不含值與 500 固定訊息、暫存檔與工作夾命名,見 R-SEC-1~4;md1080:README 第 17~21 項,服務端拒夾外資源引用、請求之 `keepWork` 忽略、selftest 固定訊息、日誌只含固定詞彙、settings 之權杖遮罩、用戶端拒帶帳密之網址、`cvMdToDocx` 之 opt 檢查、w-md2html 1.1.80,見 R-SEC-2、3、5、6;gm1531:README 第 25~46 項,請求改由關卡檢查、失敗之回覆形狀統一、受理與等候與使用 Word 之上限、紀錄之標籤與摘要、檔名與附檔標頭、缺圖改列於 `missing`、清理只刪本套件所寫出者、不處理範圍請求、用戶端顯示服務端文字前先遮罩並壓成單行、用戶端拒無效之寫出位置、目錄以改名取代原檔、`cvMdTo` 之 `out` 之警告文字,見 R-SEC-2、3、4、6、7,R-OUT-1 與 R-LIM-3~6;md1813:README 第 47~57 項,`fpOutDocx`、`fpOutHtml` 不得與輸入或彼此為同一檔、失敗時輸出位置維持原狀、圖清單之判讀、絕對路徑之圖不讀不夾帶、`templateName` 須恰為清單內之名稱、`health` 對非成功之回應 reject、資產名稱、`imgFdLimit` 之檢查、`data:` 之 SVG、正文頁碼為阿拉伯數字、編號前導零與目錄範圍,見 R-OUT-1~2、R-IMG-4~5、R-ASSET-1、R-NET-1、R-SEC-2、R-TPL-2、R-TOC-1;mx2009:README 第 58 項起,服務端拒收含外部關聯之模板、資產路徑照原字串、用戶端以 `name` 命名產出、設定物件只收一般物件、可用模板只列檔案、Word 只更新只用文件自身內容之欄位、`scanAssetPaths` 與 `readAssets` 為非同步、相對路徑於呼叫當時定案,見 R-SEC-8、R-ASSET-1、R-SEC-2、R-LIM-6、R-FIELD-1、R-IMG-4、R-CWD-1).
 
 ## 四、已知限制(不修,留待另案)
 
@@ -55,7 +56,7 @@
 - (gm1531)使用 Word 逾時只結束轉檔器或 `powershell.exe`,由它啟動之 WINWORD 可能留下;本套件不結束它,由 `GET /api/health` 之 `winwordProcesses` 看出.
 - (gm1531)缺圖之 `missing` 由訊息以 `, ` 切開,檔名本身含 `, ` 而有兩個以上缺圖時會多切一個.
 - `logDetail: true` 時檔案系統錯誤之路徑由關卡遮為 `***`,轉檔器之失敗為字串,其中之路徑照舊可見.(2026-12-25 原載「輸出沒有 `kind`、`status`、`route`」→ w-serv-gate 1.0.7 起已有,見 R-SEC-6.)
-- 輸出檔名以 120 個碼位為限(`toSafeName` 經 wsemi `sanitizeFileName`):一個碼位可佔兩個 UTF-16 單位,工作夾路徑較長而檔名多為此類字元時,docx 之全路徑可能超過 Word 可開啟之長度而轉檔失敗(未以 Word 實測);由多個碼位組成之表情符號與組合字元以多個計,可能於其間截斷(2026-12-30 更正:原載「表情符號以一字計」只對單一碼位者成立;行為不改).
+- 輸出檔名以 120 個碼位為限(`toSafeName` 經 wsemi `sanitizeFileName`):一個碼位可佔兩個 UTF-16 單位,工作夾路徑較長而檔名多為此類字元時,docx 之全路徑可能超過 Word 可開啟之長度而轉檔失敗(未以 Word 實測);由多個碼位組成之表情符號與組合字元以多個計,放不下者整個略去(wsemi 1.9.133 起;先前可能於其間截斷).
 - (gm1531)請求端離開後,其等候中之件照常開始或到期,不提前取消;服務停止時亦不清空佇列(佇列為整個行程共用).
 - `cvMdTo`/服務回傳 docx 以 base64 置於 JSON,合計 ≤ 約 401,866,734 位元組;改串流/檔案回傳為另案.
 - `rmApiClient` 夾帶資產/模板之請求端 JSON 受字串上限限制;資產單檔 > 2 GiB 時為通用錯誤.
@@ -67,7 +68,9 @@
 - 跨行程同時驅動 Word(兩個 node 行程各自呼叫 `cvMdToDocx`/`addDocxToc`,或其他程式同時以 COM 驅動 Word)不受本套件之佇列保護:`runExclusive` 只排同一行程.w-html2docx 之轉檔器現以 `DispatchEx` 每次另起實例,不連上執行中之 Word(舊版 1.0.51 以前會連上並於轉畢 `Quit`,使對方之文件被關).佇列屬各份套件自己:同一行程內載入兩份本套件(如他套件之 `node_modules` 內另有一份)者,兩份之佇列互不相通,同樣不受保護(2026-12-30 裁定列為已知限制,不處理).README〈Table of contents〉已寫明佇列限於同一行程內之同一份套件.
 - (md1080)函式庫入口 `cvMdTo`、`cvMdToDocx` 預設不限定資源來源(相容修前;不受信任之 md 須給 `imgFdLimit`),見 R-SEC-5.
 - (md1080)SVG 圖本身所含之外部引用不另檢(w-md2html 之 `imgFdLimit` 只判 md／html 之引用).2026-12-12 以真 Word 與本機記錄伺服器(哨兵檔為紅色 PNG)實測,`imgFdLimit` 為 `true`:①作業夾內之 SVG 檔(`![](a.svg)`)內之 `href`、`xlink:href`、檔案網址、相對跳出與 CSS `url()`,html 與 docx 兩路徑皆 0 次請求、未讀入哨兵;②md 內之 `data:image/svg+xml` SVG(內含 http 與 file 引用):作 `<img>` 於 out=html 原樣保留(`data:`)、0 次請求,於 out=docx 當時因 Word 無法解析而轉換失敗(2026-12-30 起改為 SVG 檔後轉換,R-IMG-5;其內含外部引用者即同①,未另以記錄伺服器重測);作 style 背景於 html 與 docx 皆 0 次請求;③`<style>` 元素與使用端之 `<link>` 由清理移除,style 屬性內之 `@import`、`image-set()` 等一律被 `imgFdLimit` 拒絕,故 `data:text/css` 無可載入之入口(此項為依 w-md2html 行為之推論,未以 `data:text/css` 逐一實測).探測腳本為一次性,未入專案.
-- 請求上傳之模板(`templateBase64`／`template.base64`)所含之外部關聯(如連結圖)不檢查;是否使服務端之 Word 連線或跳出安全性詢問未實測;主控 2026-12-30 定案:服務端改為拒收(超連結除外),另案處理,做好之前 README〈安全〉照列.
+- (2026-12-30 原載 → 改為)原載「請求上傳之模板所含之外部關聯不檢查」→ 改為服務端拒收(超連結除外),見 R-SEC-8.該檢查只看關聯,不看模板其餘內容.
 - w-md2html 於圖表編號對不上時以 `console.log` 印一行 `warning: N reference(s) match no figure/table name`,只有筆數,不含 md 之文字(1.1.96 實測;1.1.80 曾連同 `{…}` 原文印出,該敘述已過時).不受 `logDetail`／`funLog` 控制;w-md2html 另有 `funLog` 選項可接管並取得原文,本套件不轉接(R-SEC-6 之範圍為本套件自身之輸出).
 - (md1069)`docxXml.mjs` 之 `escRe`(盤查 MD29:改用 lodash-es `escapeRegExp`)本輪未做:lodash-es 不在 `package.json` 之 dependencies,依任務書不改相依,已回報主控.
-- `test/tools/figurePages.vbs`(測試資產:以 Word 量圖與圖名之頁碼,`test/tools/imgFixture.mjs` 以 cscript 執行)仍是獨立 .vbs;因 `package.json` 無 `files` 且無 `.npmignore`,`test/` 隨 npm 包發布,該檔因而仍在發布內容中.R-AV-1 只處理 `src/` 驅動 Word 之腳本,此檔改為 `execPs` 之 PowerShell 腳本(主控排程已立項,待做).
+- 產物內不可更新之欄位(如 `FILENAME`、`AUTHOR`)存於檔內之文字為模板或 md 原有者,由 Word 更新該欄位時才換成實際值(R-FIELD-1).不經 Word 直接讀取 docx 內容之程式看到的是原有之文字.
+- 結構讀不出之本機模板(不是 zip、XML 不合格式)照原檔交由 Word 判定,其內之欄位不經 R-FIELD-1 處理;服務端夾帶者已拒收(R-SEC-8).
+- 產物之文件屬性(`docProps/core.xml` 之作者與最後修改者)為執行 Word 之帳號於 Word 內所設之使用者名稱,由 Word 存檔時寫入.

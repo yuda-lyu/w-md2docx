@@ -2,11 +2,13 @@ import fs from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
 import assert from 'assert'
+import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'
 import addDocxToc, { psScript, execPs, fromClixml } from '../src/addDocxToc.mjs'
 import * as AT from '../src/addDocxToc.mjs' //新增之具名匯出(readTimeoutMs)以命名空間取得, 使改前之src仍可載入而只紅新案
 import { prepDocxToc } from '../src/docxToc.mjs'
+import { lockFields } from '../src/docxFields.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
-import { parts, buildDocx, getSectFinal, simulateWordToc } from './tools/docxFixture.mjs'
+import { parts, buildDocx, getSectFinal, simulateWordToc, field } from './tools/docxFixture.mjs'
 import { sha, nTmpToc, bodyWord, snapPs1 } from './tools/tocFixture.mjs'
 
 
@@ -262,20 +264,21 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
     //run: 於子程序內對 <fdTmp>/<name>/a.docx 執行 addDocxToc
     //  複製(fs.copyFileSync 與 fs.promises.copyFile)與改名(fs.renameSync)各記其引數; patch 為程式文字, 可設定 onCopy、onRename 取代實際之動作(ori 為原函數)
     //  Atomics.wait 換成只記毫秒數而不等待
-    //  回傳 { r, err, copy, rename, waits } 與執行後之 names(原檔所在資料夾之內容)、tmps(系統暫存夾之內容)
-    let run = (name, patch = '') => {
+    //  u8 為輸入之 docx, 未給用 fpOri; fpWord 為 Word 更新後之 docx, 未給用 fpNew
+    //  回傳 { r, err, copy, rename, waits, srcs(各次交給 Word 之 docx, base64) } 與執行後之 names(原檔所在資料夾之內容)、tmps(系統暫存夾之內容)
+    let run = (name, patch = '', u8 = fs.readFileSync(fpOri), fpWord = fpNew) => {
         let fd = path.resolve(fdTmp, name)
         let fdSys = path.resolve(fdTmp, `${name}-sys`)
         fs.mkdirSync(fd)
         fs.mkdirSync(fdSys)
         let fp = path.resolve(fd, 'a.docx')
-        fs.writeFileSync(fp, fs.readFileSync(fpOri))
+        fs.writeFileSync(fp, u8)
         let script = [
             `let { default: fs } = await import('node:fs')`,
             `let { default: addDocxToc } = await import(process.env.T_MOD)`,
             `let fp = process.env.T_FP`,
             `let copy = [], rename = [], waits = []`,
-            `let finish = (o) => fs.writeSync(1, '@@RESULT@@' + JSON.stringify({ ...o, copy, rename, waits, nWord: globalThis.fakeWordCalls }))`,
+            `let finish = (o) => fs.writeSync(1, '@@RESULT@@' + JSON.stringify({ ...o, copy, rename, waits, nWord: globalThis.fakeWordCalls, srcs: globalThis.fakeWordSrcs }))`,
             `let ori = { copy: fs.copyFileSync, rename: fs.renameSync }`,
             `let onCopy = (...a) => ori.copy.apply(fs, a)`,
             `let onRename = (...a) => ori.rename.apply(fs, a)`,
@@ -289,7 +292,7 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
             `finish({ r, err })`,
         ].join('\n')
         let o = runWithFakeHtml2docx(script, {
-            fpWordDocx: fpNew,
+            fpWordDocx: fpWord,
             env: { T_MOD: pathToFileURL(path.resolve('./src/addDocxToc.mjs')).href, T_FP: fp, TEMP: fdSys, TMP: fdSys },
         })
         assert.strict.equal(o.nWord, 1) //確已走到 Word 更新之後
@@ -310,6 +313,32 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
         assert.strict.deepEqual([path.dirname(src), path.basename(src).startsWith('wmd2docx_toc_out_')], [o.fdSys, true])
         assert.strict.deepEqual([path.dirname(dst), dst === o.fp], [o.fd, false]) //不直接寫入原檔
         assert.strict.deepEqual(o.rename, [[dst, o.fp]])
+    })
+
+    //規則帳本 R-FIELD-1: 不可更新之欄位(會帶出暫存檔或主機之資料者; 讀檔、連線、詢問者另於代碼前加記號)於交給 Word 時為鎖定, 寫回原檔者已解除
+    it('不可更新之欄位: 交給Word之內容為鎖定, 寫回原檔者已解除而文字不變; 沒有此類欄位者交給Word之內容不另改動', function() {
+        let part = 'word/footer9.xml'
+        let ftr = (s) => `<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p>${s}</w:p></w:ftr>`
+        let read = (u8) => strFromU8(unzipSync(u8)[part])
+        for (let [i, [code, nLock, nMark]] of [['FILENAME \\p', 1, 0], ['INCLUDETEXT "a"', 1, 1], ['PAGE', 0, 0]].entries()) {
+            let xml = ftr(field(code, 'x.docx'))
+            let u8 = zipSync({ ...unzipSync(new Uint8Array(fs.readFileSync(fpOri))), [part]: strToU8(xml) })
+            let prep = prepDocxToc(u8, {})
+            let fpWord = path.resolve(fdTmp, `names${i}-word.docx`)
+            fs.writeFileSync(fpWord, Buffer.from(simulateWordToc(lockFields(prep.u8).u8, prep.info)))
+            if (nMark > 0) { //記號每次不同, 仿 Word 存檔者取沒有記號而有鎖定之內容
+                let z = unzipSync(new Uint8Array(fs.readFileSync(fpWord)))
+                fs.writeFileSync(fpWord, zipSync({ ...z, [part]: strToU8(xml.replace('w:fldCharType="begin"', 'w:fldLock="true" w:fldCharType="begin"')) }))
+            }
+            let o = run(`names${i}`, '', u8, fpWord)
+            assert.strict.deepEqual([o.err, o.srcs.length], [null, 1], code)
+            let src = new Uint8Array(Buffer.from(o.srcs[0], 'base64'))
+            assert.strict.equal((read(src).match(/ w:fldLock="true"/g) || []).length, nLock, code)
+            assert.strict.equal((read(src).match(/W[0-9A-Za-z]{12} /g) || []).length, nMark, code)
+            assert.strict.equal(read(src).replace(' w:fldLock="true"', '').replace(/W[0-9A-Za-z]{12} /g, ''), xml, code)
+            assert.strict.equal(read(new Uint8Array(fs.readFileSync(o.fp))), xml, code)
+            assert.strict.equal(sha(o.fp) === sha(fpWord), nLock === 0, code) //沒有此類欄位者, 原檔即 Word 所存之內容
+        }
     })
 
     it('寫到一半而行程中止: 原檔不變', function() {

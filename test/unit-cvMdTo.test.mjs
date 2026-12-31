@@ -260,8 +260,8 @@ describe('cvMdTo', function() {
         assert.strict.equal(typeof r2.html.base64, 'string')
         assert.strict.deepEqual(mine(), [
             '[w-md2docx cvMdTo] invalid opt.fpInTemp: must be a non-empty string, using the default',
-            '[w-md2docx cvMdTo] invalid opt.optMd2html: must be an object, using the default',
-            '[w-md2docx cvMdTo] invalid opt.optHtml2docx: must be an object, using the default',
+            '[w-md2docx cvMdTo] invalid opt.optMd2html: must be a plain object, using the default',
+            '[w-md2docx cvMdTo] invalid opt.optHtml2docx: must be a plain object, using the default',
             '[w-md2docx cvMdTo] invalid opt.keepWork: must be a boolean, using the default',
         ])
         assert.strict.equal(logs.some((m) => m.includes('ZZECHO')), false)

@@ -9,13 +9,27 @@
   - 輸出格式、離開碼、訊息字頭與舊 vbs 相同:成功 `toc=<n> tof=<n> pages=<n>` + `ok`、離開碼 0;失敗 `error: <原因>`、離開碼 1,字頭 `cannot start Microsoft Word: `/`open failed: `/`update failed: `/`save failed: `(另存失敗時統計行在前);缺環境變數為用法錯誤、離開碼 2.原因文字之換行折為空格(舊 vbs 保留換行).
   - 各階段 try/catch 分段(對應 `On Error Resume Next` 與分段檢查);失敗先印錯誤、再關閉文件與 Word;`$word.Quit([ref]0)`、`$doc.Close([ref]0)` **須 `[ref]`**(實測 `Quit(0)` 擲「引數應該是 PSReference」,被收尾 `catch {}` 吞掉,WINWORD 每次殘留一個);`$ProgressPreference` 置首行(否則 stderr 被導向時先輸出 CLIXML 進度);stdout 設 UTF-8,`execProcess` 以 `codeCmd: 'auto'`(stdout UTF-8、stderr 系統字碼頁各自判定);`fromClixml` 還原未捕捉例外之 CLIXML.
   - src 與打包不含 .vbs/.ps1;腳本僅含 ASCII;編碼後命令列 5,384 字元(上限 32,767).
-- 盤點:Grep `cscript|wscript|\.vbs|\.ps1|powershell` `src/`(glob 加 `!**/*.vbs`);`ls src` 無 .vbs/.ps1.
+- 盤點:Grep `cscript|wscript|\.vbs|\.ps1|powershell` `src/`、`test/`;`src/`、`test/` 無 .vbs/.ps1.
 - 盤點(環境變數):Grep `process\.env` `src/`,只有讀取(`rmApiClient.mjs` 之 `readEnv`),沒有寫入.
-- 站點全集:`src/addDocxToc.mjs` 之 `psScript`、`execPs`、`runWord`——全套件驅動 Word 之腳本僅此一處.測試資產 `test/tools/figurePages.vbs`(量測圖名頁碼,`imgFixture.mjs` 以 cscript 執行)為**另一個獨立 .vbs**,不在本規則範圍,見〈已知限制〉.
+- 站點全集:`src/addDocxToc.mjs` 之 `psScript`、`execPs`、`runWord`——全套件驅動 Word 之腳本僅此一處.測試資產 `test/tools/figurePages.mjs`(量測圖名頁碼,`imgFixture.mjs` 取用)同法以 `execPs` 執行,全套件沒有獨立之 .vbs、.ps1(2026-12-31,mx2009;原為 `figurePages.vbs`).
 - 判準:`src/` 無 .vbs/.ps1、原始碼不呼叫 cscript/wscript、`package.json` 不提 .vbs;執行前後系統暫存夾與套件目錄無新增 .ps1;成功與各階段失敗後無本次新啟動之 WINWORD.
 - 測試:`test/unit-addDocxToc.test.mjs`(腳本 ASCII/不含路徑/命令列長度、無腳本檔、`fromClixml`、`execPs` 環境變數原樣帶入而 `process.env` 不變、離開碼/未捕捉例外/逾時、用法錯誤與 Word 無法啟動之字頭)、`test/unit-cvMdToDocx.test.mjs`(〈addDocxToc Word更新〉無 .ps1 落地與暫存檔清除〔md407 自 `unit-addDocxToc` 移入,R-TEST-1〕;〈Word更新腳本(PowerShell)〉真 Word:成功/open/update/save 各字頭與無 WINWORD 殘留;〈powershell.exe無法啟動〉;〈README之TOC節〉).
 - 不做/限制:受限語言模式(Constrained Language Mode,AppLocker/WDAC)下 `New-Object -ComObject` 被禁,無法以此法驅動 Word(模擬實測 `Cannot create type`);逾時時 `powershell.exe` 樹被結束而 COM 啟動之 WINWORD 不在其中,可能殘留(與舊 cscript 作法相同).
-- 作業守則:不再有須避讀之 .vbs;`test/tools/figurePages.vbs` 未動.
+- 作業守則:不再有須避讀之 .vbs.
+
+### R-FIELD-1 Word 只更新只用文件自身內容之欄位,其餘保有原文字(2026-12-31 檔名欄位;2027-01-01 擴為全部欄位,mx2009)
+
+- 規則:以允許清單判定,清單為 `src/docxFields.mjs` 之 `namesFree`(`INFO`、`DOCPROPERTY` 另看參數,`propsFree`);不在清單內、不認得、讀不出者一律不更新.四類:`free` 可更新;`keep` 保有原文字(會帶出執行主機或暫存檔之資料者,與合併列印、表單、巨集、條碼、書目、增益集等);`load` 讀別的檔案、連線或詢問;`odd` 不認得或讀不出.清單依 ECMA-376 Part 1 §17.16.5 之欄位與 Word 之欄位清單;新增可更新者須先確認其不讀外部、不詢問、不顯示主機資料.
+- 處理之時機為交給 Word 之前,兩階段各一次:①`cvMdToDocx` 之轉檔(模板與中介 html);②`addDocxToc` 之更新(`lockFields`、`unlockFields`).不在 Word 內處理:Word 於開檔時即可能更新欄位.
+  - docx 端(`lockFields`):`free` 以外者加鎖定(`w:fldLock`),`load` 與 `odd` 另於各段代碼前加記號,使 Word 不當成任何一種欄位;Word 存檔後解除鎖定、移除記號(`unlockFields`;存檔時記號可能被拆到兩段文字,故於各段相接後查找),日後於 Word 內可照常更新.原已鎖定者維持鎖定.
+  - html 端(`src/htmlFields.mjs` 之 `markHtmlFields`):md 可經 html 之 style 宣告欄位(`mso-element`、`mso-field-code`),於 `free` 以外者之代碼前加記號;寫法無法確定者移除該屬性值.須於 html 端處理:有些欄位於匯入時即更新,待產出 docx 後已來不及.可更新者完全不動.
+  - 沒有 `free` 以外之欄位者,交給 Word 之模板、html 與轉出之 docx 皆不另改寫.模板之更新標示(`w:dirty`、`w:updateFields`)不移除:移除會使可更新之欄位之結果與過去不同,而不可更新者已不受其影響.
+- 限定資源來源者(`opt.imgFdLimit` 或 `optMd2html.imgFdLimit` 有給;服務端必給):轉出之 docx 另以 `dropFields` 移除 `load` 與 `odd` 之欄位而保留其文字,不論來自模板或 md.`keep` 者保留(文字為原文字).
+- 轉出之 docx 讀不出者(須還原或移除時才讀取)以 `Failed to convert html to docx: can not restore the fields: …` 失敗,服務端之 `kind` 為 `html2docxFailed`.故服務端各案之假產物須為可讀之 docx(`FAKE_HTML2DOCX_ZIP`).
+- 元素與屬性以命名空間辨認(`scanFields`;WordprocessingML 之過渡與嚴格兩種命名),前綴不拘;不屬於該命名空間者不是欄位,位於代碼區內者使該欄位成為讀不出;同名屬性不只一個者拋錯.加鎖定時採用該標籤可用之前綴.
+- 名稱之認定(`kindOf`):不分大小寫,其後須為空白、引號、反斜線或結尾;分散於多段文字者相接後判定.下列一律視為讀不出:名稱由其他欄位組成、其前或其中有文字以外之內容、含已刪除之修訂、各段文字之隱藏設定不一致、欄位沒有結束.其他欄位之內者各自判定.本文、頁首、頁尾、註腳、文字方塊等全部部件皆處理.
+- 站點全集:`src/cvMdToDocx.mjs`(模板 1 處、html 1 處、轉出後 1 處);`src/addDocxToc.mjs`(1 處);服務端夾帶之模板另以 `hasBannedFields` 拒收(R-SEC-8).盤點:Grep `lockFields\(|unlockFields\(|dropFields\(|markHtmlFields\(|hasBannedFields\(` `src/`;新增交給 Word 之內容者須套用.
+- 測試:`unit-docxFields`(名稱之各種寫法、命名空間、清單、巢狀、鎖定與解除逐字還原、移除、上限)、`unit-htmlFields`(宣告之各種寫法、可更新者不變、耗時)、`unit-cvMdToDocxFields`(假轉檔器:暫存模板與 html、還原、限定來源、失敗路徑)、`unit-addDocxToc`(交給 Word 者為鎖定)、`unit-cvMdToDocx`〈檔名欄位…〉〈模板與md所帶之…欄位〉(真 Word).
 
 ### R-TPL-1 隨套件附帶之模板與預設樣式名稱須中性,且經真 Word 驗證不被更名(Gitea #96,2026-11-07)
 

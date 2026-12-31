@@ -49,9 +49,56 @@ function getSectFinal(fpTemplate = './src/templates/temp.docx') {
 }
 
 
+//addRels: 於 part(如 word/header1.xml)之關聯檔末端加入 xml, 沒有該關聯檔者新建
+function addRels(u8, part, xml) {
+    let z = unzipSync(u8)
+    let name = part.replace(/([^/]+)$/, '_rels/$1.rels')
+    let s = z[name] ? strFromU8(z[name]) : '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+    return zipSync({ ...z, [name]: strToU8(s.replace('</Relationships>', `${xml}</Relationships>`)) })
+}
+
+
 //readPart: 取 docx 內之檔案文字
 function readPart(u8, name) {
     return strFromU8(unzipSync(u8)[name])
+}
+
+
+//field: 產一個欄位(code 為欄位代碼, text 為其結果文字)
+let field = (code, text) => `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ${esc(code)} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t xml:space="preserve">${esc(text)}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`
+
+
+//listFields: 依結束之順序列出部件內之欄位 {code,text}; 欄位代碼與結果文字可分散於多段文字, 內層欄位之結果文字亦計入外層所在之處(代碼或結果)
+function listFields(xml) {
+    let out = []
+    let stack = []
+    let add = (s) => {
+        for (let f of stack) {
+            f[f.sep ? 'text' : 'code'] += s
+        }
+    }
+    for (let m of xml.matchAll(/<w:fldChar\b[^>]*w:fldCharType="(\w+)"|<w:(instrText|t)(?: [^>]*)?>([^<]*)<|<w:fldSimple\b[^>]*w:instr="([^"]*)"|<\/w:fldSimple>/g)) {
+        if (m[1] === 'begin') {
+            stack.push({ code: '', text: '', sep: false })
+        }
+        else if (m[1] === 'separate') {
+            stack[stack.length - 1].sep = true
+        }
+        else if (m[1] === 'end' || m[0] === '</w:fldSimple>') {
+            let f = stack.pop()
+            out.push({ code: f.code.trim(), text: f.text })
+        }
+        else if (m[4] !== undefined) {
+            stack.push({ code: unesc(m[4]), text: '', sep: true })
+        }
+        else if (m[2] === 'instrText' && !stack[stack.length - 1].sep) {
+            stack[stack.length - 1].code += unesc(m[3])
+        }
+        else {
+            add(unesc(m[3]))
+        }
+    }
+    return out
 }
 
 
@@ -219,4 +266,4 @@ function simulateWordToc(u8, info, opt = {}) {
 let parts = { run, para, heading, body, pic, capFig, capTab, capTabPlain, blank, table, cover }
 
 
-export { parts, buildDocx, getSectFinal, readPart, listParas, checkXml, simulateWordToc, textOf }
+export { parts, buildDocx, getSectFinal, addRels, readPart, field, listFields, listParas, checkXml, simulateWordToc, textOf }

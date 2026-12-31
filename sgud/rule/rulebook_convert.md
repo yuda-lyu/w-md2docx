@@ -23,14 +23,15 @@
 - 測試:`test/unit-utils.test.mjs`〈transErrAsset〉、`test/unit-cvMdTo.test.mjs`(單/複數、docx/both/html 皆不呼叫轉檔器)、`test/unit-cvMdToDocxImg.test.mjs`(原樣絕對路徑)、`test/api-rmApiServer.test.mjs`(500 + 訊息).
 - `rmApiClient.cvMdTo` 之 `allowMissingAssets` 已移除(轉檔端對缺圖一律 reject,放行無意義).
 
-### R-IMG-4 用戶端夾帶之圖以轉檔端所用之解析器判讀,與轉檔時實際引用者一致(2026-12-30,md1813)
+### R-IMG-4 用戶端夾帶之圖以轉檔端之同一段程式判讀,與轉檔時實際引用者一致(2026-12-30,md1813;2027-01-01 mx2009 改用 `getImgRefs`)
 
-- 規則:`rmApiClient` 之圖清單只由 `src/mdImgRefs.mjs` 之 `scanImgRefs(md)` 產生:以 w-md2html 所用之 `marked` 與其擴充(數學式、註腳)解析 md,取圖片節點與 html 之 `img` 標籤;程式碼、html 註解與數學式內之同形文字不算,角括號、參照式、標題內與無引號之寫法皆算.不以正規式掃描 md 原文.
-- 判定後之處置(`scanAssetPaths`、`readAssetsCore`):協定(至少 2 個字元)、協定相對、錨點不夾帶;**任一平台上算絕對路徑者(含以 `\` 開頭、`C:a.png`)不讀取、不夾帶**,原字串與 URL 解碼後之字串皆判,且先於任何檔案系統呼叫;查詢字串與錨點原樣保留(轉檔端亦不去除);`{title}` 於本機以 md 檔名、送出之路徑以服務端之檔名主體代入.
+- 規則:`rmApiClient` 之圖清單只由 w-md2html 之 `getImgRefs(md)` 產生(匯入 `w-md2html/src/getImgRefs.mjs`,不匯入整個套件),本套件不另維持掃描器;該函數以轉檔時之同一段程式取圖,故圖表編號為取代後者,程式碼、html 註解與數學式內之同形文字不算,次序為輸出文件之出現順序.`scanAssetPaths`、`readAssets` 因此為非同步.
+- 判定後之處置(`scanAssetPaths`、`readAssetsCore`):協定(至少 2 個字元)、協定相對、錨點不夾帶;**任一平台上算絕對路徑者(含以 `\` 開頭、`C:a.png`)不讀取、不夾帶**,原字串與 URL 解碼後之字串皆判,且先於任何檔案系統呼叫;查詢字串與錨點原樣保留(轉檔端亦不去除);`{title}` 於本機以 md 檔名、送出之路徑以服務端之檔名主體代入(`cvMdTo`);直接呼叫 `readAssets` 者給 `opt.title` 才代入,`scanAssetPaths` 一律不代入.
 - why:兩端判讀不一時,用戶端漏夾帶者於服務端才成為缺圖,多判者則使可轉換之 md 在本機即被拒;絕對路徑只以本機平台判定者,他平台寫法之絕對路徑會被讀取並送出.
-- 已知差異:w-md2html 於解析前先把 `{圖:名稱}`、`{表:名稱}` 換成編號,圖檔路徑本身含此寫法者,本機以原字串找檔而列為缺圖;html 之引號不成對者,其後內容是否為圖片取決於 DOM 解析,本清單可多列而不少列(少列者於服務端即缺圖,故不改以標籤掃描判定最後輸出).w-md2html 沒有公開之「列出實際引用之圖」函數,故於本套件組裝同一組解析器,升 `w-md2html`、`marked` 時須重跑下列測試(回饋 #37).
-- 盤點:Grep `scanImgRefs|scanAssetPaths\(` `src/`(產生 1 處、使用於 `rmApiClient.mjs`);Grep `isAbsPath` `src/`.
-- 測試:`unit-mdImgRefs`(標籤與屬性之判讀逐值斷言、各寫法一案);`unit-mdImgRefsSame`(以固定種子組合之 md 比對「w-md2html 轉檔時所讀之圖」與本清單);`api-rmApiClient`(絕對路徑以替身計次為讀取 0 次、夾帶清單、`{title}`).
+- 代價:每次呼叫皆跑轉檔之判讀,耗時比只掃描文字者多;1,000 行 md 首次約 0.8 秒(含載入),其後約 0.1 秒.判讀只留一份優先於此耗時(2027-01-01 裁定).
+- 仍須由本套件測試者:`<template>`、`<title>` 內之圖、`src` 之值後有多餘之引號、值之引號不成對等寫法,以 w-md2html 實際轉檔所讀之圖為準比對;升 `w-md2html` 後即重跑.
+- 盤點:Grep `getImgRefs` `src/`(只在 `rmApiClient.mjs`:匯入與呼叫各 1 處,另註解 1 處);Grep `await scanAssetPaths\(|await readAssetsCore\(` 同檔;Grep `isAbsPath` `src/`.
+- 測試:`unit-mdImgRefs`(各寫法一案,測 `scanAssetPaths`);`unit-mdImgRefsSame`(以固定種子組合之 md 比對「w-md2html 轉檔時所讀之圖」與本清單);`api-rmApiClient`(絕對路徑以替身計次為讀取 0 次、夾帶清單、`{title}`、呼叫後改變工作目錄).
 
 ### R-IMG-5 轉 docx 時,以 `data:` 給之 SVG 先驗內容再改為引用檔案(2026-12-30,md1813)
 
@@ -39,7 +40,8 @@
 - 限制:以檔案給之 `.svg` 不驗內容,損壞者仍為破圖(回饋 #39);未編碼之 `data:` SVG 含 `</title`、`</style` 者於 w-md2html 清理時整個 `src` 被移除,html 與 docx 皆缺圖而無提示(回饋 #38),應以 base64 給.
 - 取 `src` 以 `indexOf` 逐屬性前進,不以單一正規式比對整個標籤:數十 MB 之 `data:` 會使正規式之堆疊不足.
 - 站點:`src/htmlDataSvg.mjs`、`src/cvMdToDocx.mjs`(1 處).盤點:Grep `takeDataSvgs\(|isSvgBuf\(` `src/`.
-- 測試:`unit-htmlDataSvg`(改寫與內容判斷)、`unit-cvMdToDocxImg` 之 `data:` SVG 2 案;`unit-cvMdToDocx`〈圖片內嵌於docx〉之 `data:` SVG 案(真 Word).
+- `isSvgBuf` 每次判斷後關閉解析所用之 jsdom 視窗,並於回傳前讓出一個巨任務(`setTimeout 0`)(2026-12-31,mx2009).why:逐張累積,且兩者缺一不可(各 3,000 個元素之圖):改前每 12 張約增 65 MB 而不停,120 張達 828 MB;只關閉視窗者 831 MB,只讓出巨任務者 708 MB 而仍在增加;兩者並用時 240 張持平於 371~386 MB(另一次 120 張持平於約 575 MB,視回收時點而定).
+- 測試:`unit-htmlDataSvg`(改寫、內容判斷、每次皆關閉視窗並讓出)、`unit-cvMdToDocxImg` 之 `data:` SVG 2 案;`unit-cvMdToDocx`〈圖片內嵌於docx〉之 `data:` SVG 案(真 Word).
 
 ### R-OUT-1 寫到使用者所給位置之成品全部完成後才以改名取代,任一步失敗則輸出位置維持原狀(2026-12-25;2026-12-30 md1813 擴及轉檔全程)
 
@@ -74,12 +76,13 @@
 - 規則:`fs.readFileSync` 單檔上限 2 GiB-1 位元組(`ERR_FS_FILE_TOO_LARGE`,訊息不指出是哪個檔);須整份讀入之 docx 於讀檔前呼叫 `assertReadable(fp, what)`,超過時以指出原因之訊息 reject,行程不中止.
 - 盤點:Grep `readFileSync(` `src/`.
 - 站點全集與判準:
-  - `src/cvMdToDocx.mjs` 之 keepCaption(已套);中介 html 整份讀為字串(R-IMG-5),圖以路徑引用故其大小由 md 之文字與 `data:` 圖決定,逾字串上限者為通用錯誤,不另套
+  - `src/cvMdToDocx.mjs` 之 keepCaption(已套)、轉出後解除與移除欄位(R-FIELD-1;已套,`imgFdLimit` 有給或模板與 md 有不可更新之欄位時才讀);中介 html 整份讀為字串(R-IMG-5),圖以路徑引用故其大小由 md 之文字與 `data:` 圖決定,逾字串上限者為通用錯誤,不另套
   - `src/addDocxToc.mjs` 之 toc 輸入 docx(已套)、Word 更新後之輸出 docx(已套;**未測**——需 Word 產出 > 2 GiB 之 docx)
   - `src/cvMdTo.mjs` 回傳用 docx/html:由 R-LIM-2 管(合計上限遠小於 2 GiB),不另套
   - `src/rmApiClient.mjs` 之資產、模板、md 文字:用戶端請求端,資產合計受服務端 `maxMb`(預設 256 MB)限制;單檔 > 2 GiB 或請求 JSON > 字串上限仍為通用錯誤(**已知不修**,範圍外)
-  - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`、`htmlDataSvg.mjs`、`mdImgRefs.mjs`:記憶體內處理,不讀檔(不適用)
-- 測試:`test/unit-utils.test.mjs`〈assertReadable〉(邊界 2^31-1 通過、2^31 拋錯,稀疏檔)、`test/unit-cvMdToDocx.test.mjs`(keepCaption、toc 經假轉檔器產 2^31 稀疏檔)、`test/unit-addDocxToc.test.mjs`.
+  - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`、`docxFields.mjs`、`htmlDataSvg.mjs`、`htmlFields.mjs`:記憶體內處理,不讀檔(不適用)
+  - `src/cvMdToDocx.mjs` 之模板(R-FIELD-1):讀不出者(含逾 2 GiB)照原模板交由 Word 判定,不另套
+- 測試:`test/unit-utils.test.mjs`〈assertReadable〉(邊界 2^31-1 通過、2^31 拋錯,稀疏檔)、`test/unit-cvMdToDocx.test.mjs`(keepCaption、toc 經假轉檔器產 2^31 稀疏檔)、`test/unit-cvMdToDocxFields.test.mjs`(`imgFdLimit`,同上)、`test/unit-addDocxToc.test.mjs`.
 
 ### R-LIM-2 回傳 base64 之合計於讀檔與轉 base64 前先檢查 `assertB64Fit`
 

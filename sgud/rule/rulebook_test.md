@@ -4,12 +4,13 @@
 
 ### R-TEST-1 實際啟動 Word 之測試只在 `unit-cvMdToDocx.test.mjs`(同檔依序),無例外
 
-- 規則:mocha `--parallel` 之不同檔不得同時驅動 Word.凡實際啟動 Word 之測試(經 w-html2docx 轉檔、經 `addDocxToc` 或 `execPs(psScript)` 更新欄位、`getFigurePages`〔`figurePages.vbs`〕量頁碼)一律置於 `test/unit-cvMdToDocx.test.mjs`,同檔依序;其他測試檔以假轉檔器(`runWithFakeHtml2docx`)、`simulateWordToc`、未註冊之 COM 類別或「於啟動 Word 前即 reject 之輸入」代之.新增之 Word 測試不論長短皆併入該檔.
+- 規則:mocha `--parallel` 之不同檔不得同時驅動 Word.凡實際啟動 Word 之測試(經 w-html2docx 轉檔、經 `addDocxToc` 或 `execPs(psScript)` 更新欄位、`getFigurePages`〔`test/tools/figurePages.mjs`〕量頁碼)一律置於 `test/unit-cvMdToDocx.test.mjs`,同檔依序;其他測試檔以假轉檔器(`runWithFakeHtml2docx`)、`simulateWordToc`、未註冊之 COM 類別或「於啟動 Word 前即 reject 之輸入」代之.新增之 Word 測試不論長短皆併入該檔.
 - why:本套件之 `runExclusive` 只在同一行程內排隊.不同行程同時驅動 Word 會互相破壞:w-html2docx 之轉檔器以 win32com `Dispatch` 連上他行程已啟動之 Word,轉畢 `Quit` 而關閉對方之文件(2026-11-10 md407 實測:轉檔期間無新 WINWORD、轉畢對方 WINWORD 消失).實測兩行程(`addDocxToc` 與 `cvMdToDocx`)同時起跑、`addDocxToc` 晚 1.5 s 者主 repo(w-html2docx 1.0.51)與副本(1.0.50)各 2/2 兩邊皆失敗(`addDocxToc`:`update failed: 不可在值為 Null 的運算式上呼叫方法` 且 `wmd2docx_toc_*_in.docx` 被鎖而殘留於系統暫存夾;轉檔:`AttributeError: Open.Range`),依序各 0/2.過去另見 `com_error -2147418111 接收者已拒絕這個呼叫`、`-2147023174 RPC 伺服器無法使用`,失敗後可遺留 WINWORD 與開啟中之文件(鎖住 `test/_tmp` 與 `src/templates/~$mp.docx`).原 `unit-addDocxToc`〈Word更新〉為「短時間、維持現狀」之例外,2026-11-10 全庫連動跟跑時實際發生(3/3 輪紅),md407 移入本檔.
 - 盤點:Grep `hasWord\(\)|addDocxToc\(|execPs\(psScript|cvMdToDocx\(|WHtml2docx\(|getFigurePages\(|cvMdTo\(` `test/*.test.mjs`,逐處判是否實際啟動 Word(假轉檔器之子行程內者、於 Word 前 reject 者〔輸入檢查、2 GiB、無標題 skip、前提不符〕、`psScript` 換為未註冊類別者、打假服務者不算).
 - 站點全集(2026-11-10):實際啟動 Word 者皆在 `test/unit-cvMdToDocx.test.mjs`——〈實轉〉、〈addDocxToc Word更新〉、〈圖片內嵌於docx〉、〈轉檔器取得失敗與預設模板查找失敗之訊息〉之「給fpInTemp時…有Word則轉檔成功」、〈封面無頁首頁尾與頁碼〉(mt354).不啟動 Word 者:`unit-addDocxToc`(輸入檢查、2 GiB、無標題、前提不符;Word 無法啟動案用 `Md2docxNoSuchApp.Application`)、`unit-cvMdTo`/`unit-cvMdToDocxImg`/`api-rmApiServer`(假轉檔器,toc 案皆無標題 skip)、`api-rmApiClient`(docx 請求皆打假服務)、`unit-docxToc`(`simulateWordToc`)、`unit-docxKeep`、`unit-utils`.
 - 判準:上列 Grep 之每一處,實際啟動 Word 者所在檔為 `unit-cvMdToDocx.test.mjs`;否則為違規.
 - 共用夾具:`addDocxToc` 之測試夾具與檢查函數(`bodyWord`、`sha`、`nTmpToc`、`snapPs1`)只定義於 `test/tools/tocFixture.mjs`,`unit-addDocxToc` 與 `unit-cvMdToDocx` 共用.
+- 可能因對話框而停住之真 Word 案另起看門狗 `test/tools/wordWatch.mjs`(只看該案開始之後才出現、命令列含 `/Automation` 之 WINWORD;可見視窗連續 3 秒即結束該行程),並斷言沒有這類視窗.
 - 測試分層:`unit-` 前綴含真 Word 者沿用既有慣例(`hasWord()` 守門).
 - 服務端走到轉 docx 之測試一律以 `test/tools/serverFake.mjs` 於子程序內執行(占住佇列後釋放、時限未生效等情形亦不會啟動 Word);更新目錄須走到者另給 `fakeToc: true`,把 `./addDocxToc.mjs` 換成只記錄設定之函數(`FAKE_TOC_REJECT` 可使其失敗),未給時不替換.直接測 `addDocxToc` 之等候時限者占住佇列而不釋放,由子程序結束收尾.
 - 要走到 `addDocxToc` 核對通過後之覆寫者,以 `runWithFakeHtml2docx` 之 `opt.fpWordDocx` 把 `addDocxToc` 所用之 `execProcess` 換成假函數,將該檔(由 `simulateWordToc` 產生)當作 Word 另存之結果;不起 `powershell.exe`.假的寫檔失敗、占用與行程中止一律於該子程序內改寫 `fs`,不影響 mocha 行程.
@@ -40,8 +41,12 @@
 |---|---|
 | `src/utils.mjs` | `unit-utils`、`unit-cvMdTo`、`unit-cvMdToDocx`、`unit-addDocxToc`、`api-rmApiServer`、`api-rmApiClient` |
 | `src/cvMdToDocx.mjs` | `unit-cvMdToDocx`、`unit-cvMdToDocxOut`(輸出位置與失敗時維持原狀)、`unit-cvMdToDocxImg`、`unit-cvMdTo`、`api-rmApiServer` |
+| `src/docxExtRels.mjs`、`src/rmApiServer.mjs` 之 `readTemplate`、`listTemplates`(R-SEC-8) | `unit-docxExtRels`、`unit-docxFields`、`api-rmApiServerTemplate`、`api-rmApiServer` |
+| `src/docxFields.mjs`、`htmlFields.mjs`(R-FIELD-1) | `unit-docxFields`、`unit-htmlFields`、`unit-cvMdToDocxFields`、`unit-addDocxToc`、`api-rmApiServerTemplate`、`unit-cvMdToDocx`(真 Word) |
+| 任一對外函數之路徑引數與選項、`src/utils.mjs` 之 `fixPath`(R-CWD-1) | `unit-relPath`、`unit-utils`、`api-rmApiClient` |
+| `src/utils.mjs` 之 `snapDeep`、`readSwitchOpt`,四個設定物件之讀取(R-SEC-2) | `unit-optSnapshot`、`unit-cvMdToDocxOut`、`unit-cvMdTo`、`api-rmApiClient` |
 | `src/htmlDataSvg.mjs`(R-IMG-5) | `unit-htmlDataSvg`、`unit-cvMdToDocxImg`、`unit-cvMdToDocx`〈圖片內嵌於docx〉 |
-| `src/mdImgRefs.mjs`、升 `w-md2html`、`marked` 或其擴充(R-IMG-4) | `unit-mdImgRefs`、`unit-mdImgRefsSame`、`api-rmApiClient` |
+| `src/rmApiClient.mjs` 之 `scanAssetPaths`、`readAssets`,升 `w-md2html`(R-IMG-4) | `unit-mdImgRefs`、`unit-mdImgRefsSame`、`api-rmApiClient` |
 | `test/tools/docxRandom.mjs`、`xmlTree.mjs`(隨機段落與 XML 解析比對,R-XML-1) | `unit-docxKeep`、`unit-docxToc` |
 | `src/cvMdTo.mjs` | `unit-cvMdTo`、`unit-cvMdToDocx`、`api-rmApiServer`、`api-rmApiClient` |
 | `src/addDocxToc.mjs`、`docxToc.mjs` | `unit-addDocxToc`、`unit-docxToc`、`unit-cvMdToDocx`(含 R-AV-1 之 PowerShell 腳本案、R-TPL-1 與 R-TPL-2 之真 Word 案) |

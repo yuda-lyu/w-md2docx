@@ -78,18 +78,25 @@ function takeDataSvgs(html, genFp) {
  *
  * Word對內容損壞、空白或非SVG之檔不回報錯誤，產出之docx內為破圖，故須於交給Word之前判斷。
  *
+ * 每次判斷後即釋放解析所用之記憶體，並於resolve前讓出一次事件循環，連續判斷多張時記憶體不隨張數累積。
+ *
  * @param {Buffer} buf 輸入內容Buffer
- * @returns {Promise} 回傳Promise，resolve回傳是否為格式正確之XML且根元素為svg之布林值，不reject
+ * @returns {Promise} 回傳Promise，resolve回傳是否為格式正確之XML且根元素為svg之布林值，內容不能解析者為false而不reject；解析器本身載入失敗者照樣reject
  */
 async function isSvgBuf(buf) {
     let { JSDOM } = await import('jsdom')
+    let b = false
     try {
-        let el = new JSDOM(buf, { contentType: 'image/svg+xml' }).window.document.documentElement
-        return el.localName === 'svg' && el.namespaceURI === 'http://www.w3.org/2000/svg'
+        let { window } = new JSDOM(buf, { contentType: 'image/svg+xml' })
+        let el = window.document.documentElement
+        b = el.localName === 'svg' && el.namespaceURI === 'http://www.w3.org/2000/svg'
+        window.close()
     }
     catch (err) {
-        return false
+        //不能解析
     }
+    await new Promise((resolve) => setTimeout(resolve, 0)) //why: 已關閉之視窗須待下一個巨任務才能回收, 只以微任務相接者逐張累積
+    return b
 }
 
 

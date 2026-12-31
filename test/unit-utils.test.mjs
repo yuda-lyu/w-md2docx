@@ -126,7 +126,48 @@ describe('utils', function() {
 
     })
 
+    //同 snapOpt, 內層之一般物件與陣列亦複製
+    describe('snapDeep', function() {
+
+        it('內層之一般物件與陣列各自複製; 函數與類別實例(含一般物件之內者)沿用原物件; 非一般物件者為空物件', function() {
+            class K {}
+            let k = new K()
+            let f = () => 1
+            let o = { a: { b: [1, { c: 2 }], k, f }, k, f, s: 'x' }
+            let r = U.snapDeep(o)
+            assert.strict.deepEqual([r.k === k, r.f === f, r.a.k === k, r.a.f === f], [true, true, true, true])
+            o.a.b[1].c = 9
+            o.a.z = 1
+            o.s = 'y'
+            assert.strict.deepEqual([r.a.b, r.a.z, r.s], [[1, { c: 2 }], undefined, 'x'])
+            for (let v of [undefined, null, 'ab', new K()]) {
+                assert.strict.deepEqual(U.snapDeep(v), {})
+            }
+        })
+
+    })
+
     //規則帳本 R-OUT-2
+    //dspec V25: 相對路徑於呼叫當時定案; V4: 只處理自有屬性
+    describe('fixPath', function() {
+
+        it('字串之路徑鍵就地改為絕對路徑並回傳同一物件; 不是字串、空字串、全空白者與其他鍵不改', function() {
+            let o = { a: 'x/y.docx', b: 'z' }
+            assert.strict.equal(U.fixPath(o, 'a') === o, true)
+            assert.strict.deepEqual(o, { a: path.resolve('x/y.docx'), b: 'z' })
+            for (let v of ['', '  ', true, null, undefined, 1, ['a']]) {
+                assert.strict.deepEqual(U.fixPath({ a: v }, 'a'), { a: v })
+            }
+        })
+
+        it('原型上之同名鍵不採用', function() {
+            let o = Object.create({ a: 'x' })
+            U.fixPath(o, 'a')
+            assert.strict.deepEqual([Object.keys(o), o.a], [[], 'x'])
+        })
+
+    })
+
     describe('chkOutsApart', function() {
 
         let at = (k) => path.resolve(fdTmp, 'apart', k)
@@ -804,14 +845,16 @@ describe('utils', function() {
             assert.strict.equal(toSafeName('...'), 'output')
         })
 
-        it('長度以碼位計而截至120: 補充平面之字元算1個且不切成半個, 由多個碼位組成之表情符號與組合字元逐碼位計', function() {
+        it('長度以碼位計而截至120: 補充平面之字元算1個且不切成半個, 由多個碼位組成之表情符號與組合字元逐碼位計, 放不下者整個略去', function() {
             assert.strict.equal(toSafeName('x'.repeat(200)).length, 120)
             let face = String.fromCodePoint(0x1F600)
             assert.strict.equal(toSafeName(face.repeat(130)), face.repeat(120))
             let zwj = String.fromCodePoint(0x1F468, 0x200D, 0x1F469)
-            assert.strict.equal(toSafeName('a'.repeat(118) + zwj), 'a'.repeat(118) + String.fromCodePoint(0x1F468, 0x200D))
+            assert.strict.equal(toSafeName('a'.repeat(118) + zwj), 'a'.repeat(118))
+            assert.strict.equal(toSafeName('a'.repeat(117) + zwj + 'b'), 'a'.repeat(117) + zwj)
             let accent = `e${String.fromCodePoint(0x301)}`
-            assert.strict.equal(toSafeName('a'.repeat(119) + accent), 'a'.repeat(119) + 'e')
+            assert.strict.equal(toSafeName('a'.repeat(119) + accent), 'a'.repeat(119))
+            assert.strict.equal(toSafeName('a'.repeat(118) + accent + 'b'), 'a'.repeat(118) + accent)
         })
 
         it('去除開頭點號後再去空白; 副檔名前後之空白不影響其移除; 副檔名md、markdown、html、htm皆去除', function() {
@@ -850,6 +893,9 @@ describe('utils', function() {
         it('反斜線正規化', function() {
             let rs = resolveAssetPaths(fdTmp, 'pics\\a.png')
             assert.strict.deepEqual(rs, [path.resolve(fdTmp, 'pics/a.png')])
+            for (let p of ['\\a.png', '\\\\host\\share\\a.png']) { //以反斜線起首者為絕對路徑, 同以斜線起首者
+                assert.strict.throws(() => resolveAssetPaths(fdTmp, p), { message: 'invalid asset.path: must be a relative path' }, p)
+            }
         })
 
         it('URL編碼路徑回傳原字串與解碼後兩者', function() {
@@ -871,6 +917,22 @@ describe('utils', function() {
             assert.throws(() => resolveAssetPaths(fdTmp, ''), msgEmpty)
             assert.throws(() => resolveAssetPaths(fdTmp, null), msgEmpty)
             assert.throws(() => resolveAssetPaths(fdTmp, 5), msgEmpty)
+        })
+
+        it('起首之空白為名稱之一部分, 照原樣; 全空白視為空, 以空格結尾者拒收; 上層資料夾含Windows不允許之字元者亦拒收', function() {
+            for (let p of [' a.png', ' p/a.png', 'p/ a.png']) {
+                assert.strict.deepEqual(resolveAssetPaths(fdTmp, p), [path.resolve(fdTmp, p)], p)
+            }
+            for (let p of [' ', '  ', '\t', '\n']) {
+                assert.throws(() => resolveAssetPaths(fdTmp, p), msgEmpty)
+            }
+            assert.throws(() => resolveAssetPaths(fdTmp, 'a.png '), /^Error: invalid asset\.path: must not contain a name that is reserved on Windows or ends with a dot or space$/)
+            for (let p of ['\tp/c.png', 'a?/c.png', 'p/a|b/c.png', 'p/a:b/c.png']) {
+                assert.throws(() => resolveAssetPaths(fdTmp, p), /^Error: invalid asset\.path: must not contain a parent folder name with control characters or <>:"\|\?\*$/, JSON.stringify(p))
+            }
+            for (let p of ['p/a:b.png', 'p/a?.png', 'ab:c.png', 'p/a%3Ab.png', 'p/a\tb.png', 'p/a<b>.png', 'p/a"b.png', 'p/a|b.png', 'p/*.png']) { //檔名
+                assert.throws(() => resolveAssetPaths(fdTmp, p), /^Error: invalid asset\.path: must not contain a name with control characters or <>:"\|\?\*$/, JSON.stringify(p))
+            }
         })
 
         it('絕對路徑(磁碟機/根/UNC)拋錯且訊息不回顯路徑', function() {
@@ -938,6 +1000,16 @@ describe('utils', function() {
             assert.strict.equal(fs.readFileSync(path.resolve(dirJob, 'pics/圖.png'), 'utf8'), 'AB')
             assert.strict.equal(fs.readFileSync(path.resolve(dirJob, 'b.txt'), 'utf8'), 'CD')
             assert.strict.equal(fs.readFileSync(path.resolve(dirJob, 'c.txt'), 'utf8'), 'EF')
+        })
+
+        it('data URI前綴: 型別後可有參數, 不分大小寫; contentBase64亦同', function() {
+            let dirJob = path.resolve(fdTmp, 'job_du')
+            let b64 = Buffer.from('AB').toString('base64')
+            let vs = [`data:image/png;name=a.png;base64,${b64}`, `data:text/plain;charset=utf-8;x="1;2";base64,${b64}`, `DATA:Image/PNG;Base64,${b64}`]
+            writeAssets(dirJob, [...vs.map((v, i) => ({ path: `${i}.png`, base64: v })), { path: 'c.png', contentBase64: vs[0] }])
+            for (let fn of ['0.png', '1.png', '2.png', 'c.png']) {
+                assert.strict.equal(fs.readFileSync(path.resolve(dirJob, fn), 'utf8'), 'AB', fn)
+            }
         })
 
         it('base64為空/非字串/非法base64拋錯, 訊息帶索引而不回顯路徑與內容', function() {

@@ -158,7 +158,7 @@ describe('docxToc', function() {
             normTocOpt({ debug: true, funLog, titles: 5, frontHeadings: 5, titleStyle: 5, headStyles: [], pageNumbers: 'x', keepLines: 'x', keepWithObject: 'x', replaceTocStyles: 'x' })
             let t = '[w-md2docx normTocOpt]'
             assert.strict.deepEqual(logs, [
-                `${t} invalid opt.titles: must be an object, using the default`,
+                `${t} invalid opt.titles: must be a plain object, using the default`,
                 `${t} invalid opt.frontHeadings: must be an array, using the default`,
                 `${t} invalid opt.titleStyle: must be a non-empty string, using the default`,
                 `${t} invalid opt.headStyles: must be a non-empty array of non-empty strings, using the default`,

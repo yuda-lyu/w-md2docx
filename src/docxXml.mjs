@@ -6,6 +6,32 @@ import isstr from 'wsemi/src/isstr.mjs'
 //  段落以正則切分, 不解析為 DOM; 文字方塊內之段落為巢狀段落, 呼叫端須自行排除或拒絕
 
 
+//encs: 起首兩個位元組(BOM, 或沒有BOM時之'<')所對應之編碼, 其餘為UTF-8
+let encs = { '255,254': 'utf-16le', '60,0': 'utf-16le', '254,255': 'utf-16be', '0,60': 'utf-16be' }
+
+
+/**
+ * 將docx內之XML部件由位元組轉為文字
+ *
+ * 編碼限UTF-8與UTF-16(OPC之規定)；宣告為其他編碼、不合法之位元組、含NUL或DTD者拋錯。
+ *
+ * @param {Uint8Array} u8 輸入部件內容
+ * @param {String} name 輸入錯誤訊息用之名稱字串，如'a relationships part'
+ * @returns {String} 回傳文字字串，不含BOM
+ */
+function decodeXml(u8, name) {
+    let s = new TextDecoder(encs[`${u8[0]},${u8[1]}`] || 'utf-8', { fatal: true }).decode(u8)
+    let m = s.match(/^<\?xml\s[^>]*?\sencoding\s*=\s*["']([^"']*)["']/)
+    if ((m !== null && !/^utf-(?:8|16)$/i.test(m[1])) || s.includes(String.fromCharCode(0))) {
+        throw new Error(`unsupported encoding of ${name}`)
+    }
+    if (/<!DOCTYPE/i.test(s)) {
+        throw new Error(`${name} must not have a DTD`)
+    }
+    return s
+}
+
+
 /**
  * 還原XML文字之實體
  *
@@ -177,4 +203,4 @@ function writeDocx(z, parts = {}) {
 }
 
 
-export { unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx }
+export { decodeXml, unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx }

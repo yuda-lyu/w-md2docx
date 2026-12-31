@@ -476,8 +476,11 @@ describe('rmApiServer之關卡', function() {
                 await send('md2htmlFailed', { md: '# t', out: 'html' })
                 fs.readFileSync = ori
 
-                //轉檔器產出者不是docx, 或大小超過可回傳之上限(稀疏檔)
+                //轉檔器產出者讀不出、沒有本文、或大小超過可回傳之上限; 服務端須讀取其內之欄位, 後二者為可讀之檔
                 process.env.FAKE_HTML2DOCX_SIZE = '10'
+                await send('html2docxFailed', { md: '# t', out: 'docx' })
+                process.env.FAKE_HTML2DOCX_ZIP = '1'
+                process.env.FAKE_HTML2DOCX_SIZE = '200'
                 await send('keepCaptionFailed', { md: '# t', out: 'docx', keepCaption: true })
                 process.env.FAKE_HTML2DOCX_SIZE = '410000000'
                 await send('resultTooLarge', { md: '# t', out: 'docx' })
@@ -494,6 +497,7 @@ describe('rmApiServer之關卡', function() {
             assert.deepEqual(r, {
                 refRefused: { status: 400, error: 'invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)', kinds: ['refRefused'] },
                 md2htmlFailed: { status: 500, error: msgFailed, kinds: ['md2htmlFailed'] },
+                html2docxFailed: { status: 500, error: msgFailed, kinds: ['html2docxFailed'] },
                 keepCaptionFailed: { status: 500, error: msgFailed, kinds: ['keepCaptionFailed'] },
                 resultTooLarge: { status: 500, error: '', kinds: ['resultTooLarge'] },
                 imagesTooLarge: { status: 500, error: '', kinds: ['imagesTooLarge'] },

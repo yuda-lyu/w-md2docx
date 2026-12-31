@@ -1,12 +1,11 @@
 import fs from 'fs'
-import path from 'path'
 import zlib from 'zlib'
-import { execFileSync } from 'child_process'
 import { unzipSync, strFromU8 } from 'fflate'
+import listFigurePages from './figurePages.mjs'
 
 
 //長圖與圖名同頁之夾具與量測工具: 長圖PNG、讀圖高、以Word量圖與圖名之頁碼
-//note: 沿用 w-html2docx 1.0.34 之 test/tools/imgHeightFixture.mjs 與 figurePages.vbs(其測試資產, 非公開介面, 故複製至本套件)
+//note: 沿用 w-html2docx 1.0.34 之 test/tools/imgHeightFixture.mjs(其測試資產, 非公開介面, 故複製至本套件)
 
 
 //crc32, PNG區塊校驗碼
@@ -71,10 +70,8 @@ function getImgHeights(fp) {
 
 
 //getFigurePages, 以Word開啟docx(唯讀、不顯示), 回傳各圖片段之頁碼與其後第1個非空段落(圖名)首行、末行之頁碼
-function getFigurePages(fp) {
-    let fpVbs = path.resolve('./test/tools/figurePages.vbs')
-    let out = execFileSync('cscript', ['//nologo', fpVbs, path.resolve(fp)], { encoding: 'utf8', windowsHide: true, timeout: 180000 })
-    return out.trim().split(/\r?\n/).filter((v) => v !== '').map((v) => {
+async function getFigurePages(fp) {
+    return (await listFigurePages(fp)).map((v) => {
         let [img, capStart, capEnd] = v.split(',').map(Number)
         return { img, capStart, capEnd }
     })

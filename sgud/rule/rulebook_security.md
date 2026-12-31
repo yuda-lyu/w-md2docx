@@ -17,9 +17,11 @@
   - `rmApiServer`:`port` `rd.strictInt`(`{ use: 'listenPort' }`,wsemi 1.9.113 起;0~65535,0 為系統配發;數字字串轉為數值;邊界由 `api-rmApiServer`〈port邊界…〉逐值斷言)、`host` `rd.strict`(非全空白字串,trim)、`token` `rd.strict`(`''` 或非全空白字串,trim;`undefined`／`null`／`''` 為不啟用)、`dirWork` `rd.strict`(`chkPath` nonBlank,`''` 為預設)、`maxMb` `rd.num`(`{ use: 'positive', max: 8589934591 }`,上限使換算之位元組數為安全整數;無效取 256)、`maxQueue` `rd.int`(`{ use: 'count' }`,無效取 20)、`queueTimeoutMs` 與 `wordTimeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`,無效取 300000 與 1800000;無效取預設而不是不設限,R-LIM-3~5);全部於啟動與建夾之前讀.`token` 之格式(1 至 4096 個可見 ASCII 字元、無空白)由關卡 `createServGate` 判定,訊息原樣交出,不在本套件重寫(R-SEC-4).
   - `rmApiClient`:`url` `rd.strict`(`isHttpUrl`,`''` 為未給)、`port` `rd.strictInt`(`{ use: 'port' }`)、環境變數 `WMD2DOCX_PORT`(經 `getEnvValue`;空字串為未設,非空而無效即拋 `invalid WMD2DOCX_PORT: …`;給 `url` 時不讀)、`host`／`token`(與其環境變數)全空白視為未給且 trim、`timeoutMs` `rd.int`(`{ use: 'timer', min: 1 }`)、`retries` `rd.int`(`{ use: 'count' }`),重試以 `pmRetry`(等待 `[0, 3000, 8000, 15000][n] || 15000`,逾時不重試).寫出位置 `fpOutDocx`、`fpOutHtml` 經 `readFpOut`(`rd.strict`,`''` 或 `chkPath` nonBlank;未給、`null`、`''` 為預設),於送出請求與寫任何檔之前讀完;給了而無效者不可視為未給,否則改寫到 md 旁同名之 docx,使用者既有之檔被取代而沒有提示(2026-12-25).
   - `cvMdTo`:`mdBase64` `rd.strict`(`isb64`)、`dirWork` 同服務端、`out` `rd.enum`(`html`、`docx`、`both`,無效取 `docx`);固定清單之選項一律用 `rd.enum`,不自寫比對與說明文字;作業夾之名稱由 `utils.mjs` 之 `genJobName` 產生(R-LIM-6).
-  - 請求之 base64(`mdBase64`、`templateBase64`／`template.base64`、`assets[i].base64`)以 `isb64` 判定,無效為 400;`templateBase64`／`template.base64`、`assets[i].base64` 可帶 `data:…;base64,` 前綴(先去前綴再判),`mdBase64` 不可(經 `cvMdTo` 嚴格判定,帶前綴即 400);`assets` 先全部檢查(路徑經 `isPathInside`)再寫檔.
+  - 請求之 base64(`mdBase64`、`templateBase64`／`template.base64`、`assets[i].base64`)以 `isb64` 判定,無效為 400;`templateBase64`／`template.base64`、`assets[i].base64` 可帶 `data:<型別>[;參數…];base64,` 前綴(不分大小寫,一律由 `src/utils.mjs` 之 `stripDataUri` 去除後再判,2026-12-31 mx2009;盤點:Grep `stripDataUri\(` `src/` 為定義 1 處與使用 2 處,Grep `/\^data:` `src/` 用於去前綴者只有該函數),`mdBase64` 不可(經 `cvMdTo` 嚴格判定,帶前綴即 400);`assets` 先全部檢查(路徑經 `isPathInside`)再寫檔.
   - `src/utils.mjs`:`retryBusy` 之 `tries` `rd.int`(`{ min: 1 }`)／`delayMs` `rd.num`(`{ gt: 0, max: 2147483647 }`)(`pmRetry`,只重試 EBUSY、EPERM、EACCES)、`cleanWorkDir` 之 `msAge` `rd.strictNum`(決定刪除時機);`docxToc.mjs` 之 `maxLevels` `rd.int`(`{ min: 1 }`)後仍以 9 截斷(安全整數範圍內大於 9 者皆為 9,維持既有行為);`addDocxToc.mjs` 之 `timeoutMs` 經 `readTimeoutMs`(`rd.int`,`{ use: 'timer', min: 1 }`);`cvMdTo`、`cvMdToDocx`、`addDocxToc`、`runExclusive` 之 `queueTimeoutMs` 一律經 `readQueueTimeoutMs(rd)`(同規格,無效或未給為 `null` 即不限等候,R-LIM-4).`tries`、`maxLevels` 不用 `use: 'count'`:其上限 4294967295 會使更大之正整數改採預設,與修前(`ispint`)不同.
-  - 設定物件之快照(2026-12-30,md1813):使用端所給、會被展開或轉交之設定物件(`optMd2html`、`optHtml2docx`、`toc`、`keepCaption`)一律先經 `src/utils.mjs` 之 `snapOpt` 取快照,各鍵只讀一次,讀取拋錯與值為 `undefined` 者視為未給,不以 `{ ...opt }` 直接展開(任一鍵讀取拋錯即整個失敗,且原錯誤會原樣傳出).盤點:Grep `snapOpt\(` `src/`;Grep `\{ \.\.\.` `src/`,展開之對象須為快照或本套件自建之物件.測試:`unit-utils`〈snapOpt〉、`unit-cvMdToDocxOut`〈…讀取拋錯之鍵視為未給…〉、`unit-cvMdTo`、`api-rmApiClient`.
+  - 設定物件之快照(2026-12-30,md1813):使用端所給、會被展開或轉交之設定物件(`optMd2html`、`optHtml2docx`、`toc`、`keepCaption`)一律先經 `src/utils.mjs` 之 `snapOpt` 取快照,各鍵只讀一次,讀取拋錯與值為 `undefined` 者視為未給,不以 `{ ...opt }` 直接展開(任一鍵讀取拋錯即整個失敗,且原錯誤會原樣傳出).
+  - 設定物件之型別與快照(2026-12-31,mx2009):上列四鍵與 `toc.titles` 只收一般物件(wsemi `isPlainObj`),`toc`、`keepCaption` 另收布林值;類別實例與自訂原型之物件視為無效而用預設,`debug` 為真時警告.入口之判定須與快照之讀取器相同(皆為 `isPlainObj`):入口以 `isobj` 放行者快照為空,設定全部失效而沒有提示,`toc`、`keepCaption` 則以預設啟用.快照一律於首個 `await` 之前取得並含內層(`snapDeep`;開關型經 `readSwitchOpt`),呼叫端其後之改動不影響該次.`rmApiClient.cvMdTo` 於首個 `await` 之前即組成請求本體之字串,故 `optMd2html`、`optHtml2docx` 用 `snapOpt` 即可.刻意不套:`addDocxToc`、`normTocOpt`、`prepDocxKeep` 之 `opt` 本身為函數之設定參數而非其內之設定物件,由 `getOptReader` 判定,非一般物件者等同未給.盤點:Grep `isobj\(` `src/`,逐處判是否為上述刻意不套者;Grep `readSwitchOpt\(|snapDeep\(` `src/`.測試:`unit-optSnapshot`(三入口:呼叫後立即改動四設定各一;類別實例、自訂原型、陣列、字串、沒有原型之物件).
+  - 快照之盤點:Grep `snapOpt\(|snapDeep\(|readSwitchOpt\(` `src/`;Grep `\{ \.\.\.` `src/`,展開之對象須為快照或本套件自建之物件.測試:`unit-utils`〈snapOpt〉〈snapDeep〉、`unit-optSnapshot`、`unit-cvMdToDocxOut`〈…讀取拋錯之鍵視為未給…〉、`unit-cvMdTo`、`api-rmApiClient`.
   - `imgFdLimit` 以 wsemi `chkPath`(`{ nonBlank: true }`)檢查字串,全空白與含 NUL 者於入口即拒(R-SEC-5).
   - 請求之 `templateName`(2026-12-30,md1813):給了者須恰為 `listTemplates` 清單內之名稱(大小寫相同,不去空白),否則 400 固定訊息;`undefined`、`null`、`''` 才取 `templateDef`;同時夾帶模板者亦檢查.why:改用預設者會產出版面不同之 docx 而不提示.
   - (md1080)`cvMdToDocx`:`fpOutHtml` `rd.strict`(`''` 或 `chkPath` nonBlank)、`imgFdLimit` `rd.strict`(R-SEC-5),`optMd2html`／`optHtml2docx`／`fpInTemp` 無效取預設,`keepCaption`／`toc` 以 `rd.read` 取值;全部於寫任何檔之前讀完.`docxToc.mjs` 之 `normTocOpt` 與 `docxKeep.mjs` 之 `labels` 以 `getOptReader` 讀自有屬性(無效取預設).`rmApiServer` 之 `keepWork`(無效取 false;請求端之 `keepWork`／`keepTmp` 一律忽略)、`logDetail`／`funLog`(R-SEC-6).
@@ -77,9 +79,18 @@
 
 ### R-ASSET-1 請求之資產名稱須為 Windows 之其他程式開得了、刪得掉者(2026-12-30,md1813)
 
-- 規則:`assets[i].path` 之各層名稱以 wsemi `chkPath`(`{ winName: true, platform: 'win32' }`)檢查,保留裝置名與以點或空格結尾者回 400 固定訊息(只帶索引,不帶值);通過檢查而寫檔仍失敗者(如路徑過長、以檔案當資料夾)同為 400 固定訊息 `must be a path that can be written as a file`,不帶本機路徑.why:node 寫得出這類名稱而轉檔端讀不到,作業夾也刪不掉而留在磁碟.
+- 規則:`assets[i].path` 之各層名稱以 wsemi `chkPath`(`{ winName: true, platform: 'win32' }`)檢查,保留裝置名、以點或空格結尾、含控制字元或 `<>:"|?*` 者(最末段與上層資料夾皆同)回 400 固定訊息(只帶索引,不帶值);通過檢查而寫檔仍失敗者(如路徑過長、以檔案當資料夾)同為 400 固定訊息 `must be a path that can be written as a file`,不帶本機路徑.why:node 寫得出這類名稱而轉檔端讀不到,作業夾也刪不掉而留在磁碟.
+- 路徑照請求所給之原字串使用,不去頭尾空白(2026-12-31,mx2009):轉檔端以 md 內之原字串取圖,去除者即對不上;起首空白為名稱之一部分,以空格結尾者依上條拒收,全空白視為空字串.名稱之規則於各作業系統皆以 Windows 為準;最末段含控制字元或 `<>:"|?*` 者由 wsemi 1.9.134 起之 `winName` 判定(宣告下限).
 - 站點:`src/utils.mjs` 之 `checkAssetPath`(`resolveAssetPaths`、`writeAssets` 共用)與 `writeAssets` 之寫檔處.盤點:Grep `checkAssetPath\(|winName` `src/`.
-- 測試:`unit-utils`(resolveAssetPaths、writeAssets);`api-rmApiServer`(400、訊息不含路徑、作業夾已清除).
+- 測試:`unit-utils`(resolveAssetPaths、writeAssets);`api-rmApiServer`(400、訊息不含路徑、作業夾已清除);`api-rmApiClient`〈…名稱以空白起首者照常轉檔〉(所送路徑與轉檔時實際引用者相同,端對端).
+
+### R-CWD-1 以相對路徑給之輸入於呼叫當時定案(2027-01-01,mx2009)
+
+- 規則:對外函數之路徑引數與選項,於第一個 `await` 之前即以 `path.resolve` 依當時之工作目錄定案,其後 `process.chdir()` 不影響該次.空字串與全空白照各選項原有之意義.設定物件內之路徑鍵(`optMd2html.imgFdLimit`、`optHtml2docx.fpInTemp`)以 `src/utils.mjs` 之 `fixPath` 處理.
+- 站點全集:`cvMdToDocx`(`fpInMd`、`fpOutDocx`、`fpOutHtml`、`fpInTemp`、`imgFdLimit`、上列兩鍵)、`cvMdTo`(`dirWork`、`fpInTemp`、`imgFdLimit`、上列兩鍵)、`addDocxToc`(`fpDocx`)、`rmApiClient`(`cvMdTo` 之 `fpInMd`、`fpInTemp`、`fpOutDocx`、`fpOutHtml`;`readAssets` 之 `dirMd`)、`rmApiServer`(`dirWork`、`dirTemplates`),皆已套.
+- 不適用:未給模板時之內建模板由 w-html2docx 依其載入時之工作目錄查找.
+- 盤點:Grep `path\.resolve\(|fixPath\(` `src/`;新增路徑選項者須於 `unit-relPath` 補一格.
+- 測試:`unit-relPath`(各入口於呼叫後立即換至另一夾,該夾不得留下任何檔案;以子程序之假轉檔器與假目錄更新執行)、`api-rmApiClient`(`readAssets`)、`unit-utils`(`fixPath`).
 
 ### R-NET-1 用戶端之一次嘗試含讀完回應本體;非成功之回應一律 reject(2026-12-30,md1813)
 
@@ -87,6 +98,19 @@
 - 重試不使服務端留下未取走之結果:服務端於同一請求內回覆,回覆前即刪除該次之作業夾,沒有另存待領之結果;已受理之轉檔仍會做完,重試者因此再轉一次.
 - 盤點:Grep `fetch\(|\.json\(\)|\.text\(\)` `src/rmApiClient.mjs`(只在 `fetchText`);Grep `http://\$\{` `src/`(只在 `toOrigin`).
 - 測試:`api-rmApiClient`(本體讀到一半斷線、本體逾時、內容不合、`health` 之非成功、IPv6).
+
+### R-SEC-8 請求夾帶之模板不得含外部關聯、匯入之文件與會讀外部或詢問之欄位(2026-12-31;2027-01-01 加後二者,mx2009)
+
+- 規則:`templateBase64`／`template.base64` 解碼後依序檢查,有者回 400 與固定訊息(`invalid templateBase64: ` 或 `invalid template.base64: ` 開頭),不含所指位址與欄位內容:
+  1. 關聯(`src/docxExtRels.mjs` 之 `chkDocxRels(u8)`,檢查 docx 內之全部 `.rels`):`TargetMode` 為 `External` 而型別不是超連結者為 `must not contain external relationships other than hyperlinks`;型別結尾為 `/aFChunk`(過渡、嚴格兩種命名,不論 `TargetMode`)者為 `must not contain imported documents (altChunk)`,因其內容於 Word 開檔時才併入而不在檢查範圍.判定不分大小寫、前後空白、屬性次序、引號、實體編碼與命名空間前綴,故以 XML 解析器讀屬性,不以正規式比對原文;超連結之型別須全等於兩種標準命名.
+  2. 欄位(`src/docxFields.mjs` 之 `hasBannedFields(u8)`,檢查 docx 內全部內容為 XML 之檔):有 R-FIELD-1 之 `load` 或 `odd` 類者為 `must not contain fields that read files, connect or ask, or that are not recognized`,不論有無更新標示.`keep` 類不拒(更新時保有原文字);`settings.xml` 之 `w:updateFields` 不拒(Word 經自動化開檔時不詢問).
+  不論量測上 Word 是否會讀取,一律拒收(規則單純優先).
+- 無法判定者(不是 zip、沒有關聯檔、有同名之檔、不是合法 XML、含 DTD、編碼不是 UTF-8／UTF-16、關聯檔個數逾 1,000 或解開後合計逾 4 MiB、全部檔案解開後合計逾 256 MiB 或其中 XML 合計逾 64 MiB)依損壞模板之既有處置:產 docx 時回 500 固定訊息(`kind` 為 `html2docxFailed`),不再啟動 Word;`out: 'html'` 不使用模板,照常轉檔.上限為本條自訂(本套件之前沒有 zip 之上限;一般模板之關聯檔為數十個、合計數十 KB,XML 合計數 MB),個數與大小於解壓縮之前以宣告值判斷.
+- 判定在寫入工作夾與啟動 Word 之前,在取得受理名額之後(滿額者先回 503).
+- 不適用:服務端自己之模板(`dirTemplates`、`templateName`、`templateDef`),以及函式庫入口之 `fpInTemp`(呼叫端自己之檔案).
+- 站點全集:`src/rmApiServer.mjs` 之 `readTemplate` 一處(已套).盤點:Grep `chkDocxRels\(|hasBannedFields\(|readTemplateB64\(` `src/`;新增收模板內容之入口者須套用.
+- 範圍:只看關聯與欄位,不看模板其餘內容;不受信任之用戶端仍以 `templateName` 為宜(README〈Security and input checks〉).
+- 測試:`unit-docxExtRels`(各種寫法、全部關聯檔、超連結、altChunk、損壞與上限);`unit-docxFields`〈hasBannedFields〉;`api-rmApiServerTemplate`(400 與訊息、不建工作夾、不起轉檔器、超連結與未帶模板者照常、服務端與本機之模板不受影響、損壞者).
 
 ### R-SEC-7 請求目標不含路徑者回 400(2026-12-24;2026-12-25 gm1531 改由關卡判定)
 

@@ -509,7 +509,7 @@ describe('rmApiServer', function() {
             assert.strict.equal(res.status, 400)
             let r = await res.json()
             assert.strict.equal(r.success, false)
-            assert.strict.equal(r.error.startsWith('invalid templateName: must be one of the available templates ('), true)
+            assert.strict.equal(r.error, 'invalid templateName: must be one of the available templates (temp.docx)') //資料夾不在可用模板之列
             assert.strict.equal((await convert('temp.docx')).status, 200) //同一夾內為檔案者照常採用
         }
         finally {
@@ -585,7 +585,7 @@ describe('rmApiServer', function() {
         assert.strict.deepEqual([res.keepCaption.figs, res.keepCaption.keepNext, res.keepCaption.changed], [1, 1, true]) //字串'true'視同true
     })
 
-    it('POST /api/convert 回傳內容超過可置於JSON字串之base64上限: 回500與指出原因之訊息, 服務行程不中止且之後的請求照常處理(子程序以假轉檔器產出稀疏檔)', function() {
+    it('POST /api/convert 回傳內容超過可置於JSON字串之base64上限: 回500與指出原因之訊息, 服務行程不中止且之後的請求照常處理(子程序以假轉檔器產出該大小之docx)', function() {
         this.timeout(180000)
         if (process.platform !== 'win32') {
             this.skip()
@@ -603,7 +603,8 @@ describe('rmApiServer', function() {
             `process.stdout.write('@@RESULT@@' + JSON.stringify({ status: res.status, j, status2: res2.status, success2: j2.success }))`,
         ].join('\n')
         let res = runWithFakeHtml2docx(script, {
-            size: 410000000, //稀疏檔(約410 MB), 不實寫
+            size: 410000000,
+            isZip: true, //服務端須讀取docx內之欄位, 故為可讀之檔
             env: {
                 T_MOD: pathToFileURL(path.resolve('./src/rmApiServer.mjs')).href,
                 T_WORK: path.resolve(fdTmp, 'work-big'),

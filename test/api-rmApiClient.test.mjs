@@ -320,6 +320,14 @@ describe('rmApiClient', function() {
             for (let ext of exts) {
                 assert.strict.deepEqual(await call(ext), ['docx', ['r.docx'], ['NEW DOCX']], JSON.stringify(ext))
             }
+
+            //有給name者以其為檔名(不能作檔名之字元同轉檔端之處理); 無效者同未給
+            for (let [name, fn] of [['報告', '報告.docx'], ['my/x:y', 'x_y.docx'], [' a.md ', 'a.docx'], ['CON', '_CON.docx'], ['  ', 'output.docx'], ['', 'r.docx'], [undefined, 'r.docx'], [null, 'r.docx'], [5, 'r.docx']]) {
+                assert.strict.deepEqual(await call({ name }), ['docx', [fn], ['NEW DOCX']], `${name}`)
+            }
+            assert.strict.deepEqual(await call({ name: '報告', fpOutDocx: path.resolve(fd, 'a.docx') }), ['docx', ['a.docx'], ['NEW DOCX']]) //有給輸出位置者照所給
+            assert.strict.deepEqual(await call({ name: '報告', fpOutHtml: path.resolve(fd, 'b.html') }), ['html', ['b.html'], ['NEW HTML']])
+
             let fpA = path.resolve(fd, 'a.docx')
             let fpB = path.resolve(fd, 'b.html')
             assert.strict.deepEqual(await call({ fpOutDocx: fpA, fpOutHtml: '' }), ['docx', ['a.docx'], ['NEW DOCX']])
@@ -712,7 +720,7 @@ describe('rmApiClient', function() {
 
     describe('scanAssetPaths(純函數)', function() {
 
-        it('涵蓋<img src>與![]() , 去重, 保留原字串', function() {
+        it('涵蓋<img src>與![]() , 去重, 保留原字串', async function() {
             let md = [
                 '![a](pics/a.png)',
                 '<img src="pics/b.png" />',
@@ -721,10 +729,10 @@ describe('rmApiClient', function() {
                 '![e](<pics/e.png>)',
                 '![enc](pics/%E5%9C%96.png)',
             ].join('\n')
-            assert.strict.deepEqual(scanAssetPaths(md), ['pics/b.png', 'pics/c.png', 'pics/a.png', 'pics/e.png', 'pics/%E5%9C%96.png'])
+            assert.strict.deepEqual(await scanAssetPaths(md), ['pics/a.png', 'pics/b.png', 'pics/c.png', 'pics/e.png', 'pics/%E5%9C%96.png'])
         })
 
-        it('排除網路位址/data/mailto/錨點/絕對路徑', function() {
+        it('排除網路位址/data/mailto/錨點/絕對路徑', async function() {
             let md = [
                 '![1](https://x.com/1.png)',
                 '![2](//x.com/2.png)',
@@ -735,17 +743,22 @@ describe('rmApiClient', function() {
                 '![6](/abs/6.png)',
                 '![ok](rel/ok.png)',
             ].join('\n')
-            assert.strict.deepEqual(scanAssetPaths(md), ['rel/ok.png'])
+            assert.strict.deepEqual(await scanAssetPaths(md), ['rel/ok.png'])
         })
 
         //轉檔端以整個引用為檔名, 去除後夾帶者與其不符而仍回報缺圖
-        it('錨點與查詢字串為檔名之一部分, 原樣保留', function() {
-            assert.strict.deepEqual(scanAssetPaths('![a](pics/a.png?v=1#x)'), ['pics/a.png?v=1#x'])
+        it('錨點與查詢字串為檔名之一部分, 原樣保留', async function() {
+            assert.strict.deepEqual(await scanAssetPaths('![a](pics/a.png?v=1#x)'), ['pics/a.png?v=1#x'])
         })
 
-        it('非字串回空陣列', function() {
-            assert.strict.deepEqual(scanAssetPaths(null), [])
-            assert.strict.deepEqual(scanAssetPaths(123), [])
+        //服務端照原樣寫檔, 兩端須為同一字串才對得上
+        it('引用之起首與結尾空白照原樣保留', async function() {
+            assert.strict.deepEqual(await scanAssetPaths('![a](< p/a.png>)\n<img src=" p/b.png">\n<img src="p/c.png ">'), [' p/a.png', ' p/b.png', 'p/c.png '])
+        })
+
+        it('非字串回空陣列', async function() {
+            assert.strict.deepEqual(await scanAssetPaths(null), [])
+            assert.strict.deepEqual(await scanAssetPaths(123), [])
         })
 
     })
@@ -760,30 +773,63 @@ describe('rmApiClient', function() {
             fs.writeFileSync(path.resolve(fdTmp, 'pics/a b.png'), 'IMG2')
         })
 
-        it('URL編碼引用可對應解碼後實體檔, path保留原字串', function() {
-            let { assets, missing } = readAssets('![p](pics/%E5%9C%96.png)\n<img src="pics/a%20b.png">', fdTmp)
+        it('URL編碼引用可對應解碼後實體檔, path保留原字串', async function() {
+            let { assets, missing } = await readAssets('![p](pics/%E5%9C%96.png)\n<img src="pics/a%20b.png">', fdTmp)
             assert.strict.deepEqual(missing, [])
-            assert.strict.deepEqual(assets.map((v) => v.path), ['pics/a%20b.png', 'pics/%E5%9C%96.png'])
-            assert.strict.equal(Buffer.from(assets[1].base64, 'base64').toString('utf8'), 'IMG')
+            assert.strict.deepEqual(assets.map((v) => [v.path, Buffer.from(v.base64, 'base64').toString('utf8')]), [['pics/%E5%9C%96.png', 'IMG'], ['pics/a%20b.png', 'IMG2']])
         })
 
-        it('百分比編碼不合法之引用無法解碼, 以原字串為檔名', function() {
+        it('百分比編碼不合法之引用無法解碼, 以原字串為檔名', async function() {
             fs.writeFileSync(path.resolve(fdTmp, 'pics/100%.png'), 'IMG3')
-            let { assets, missing } = readAssets('![p](pics/100%.png)\n![n](pics/%zz.png)', fdTmp)
+            let { assets, missing } = await readAssets('![p](pics/100%.png)\n![n](pics/%zz.png)', fdTmp)
             assert.strict.deepEqual(missing, ['pics/%zz.png'])
             assert.strict.deepEqual(assets.map((v) => [v.path, Buffer.from(v.base64, 'base64').toString('utf8')]), [['pics/100%.png', 'IMG3']])
         })
 
-        it('找不到者列入missing', function() {
-            let { assets, missing } = readAssets('![p](pics/圖.png)\n![n](pics/no.png)', fdTmp)
+        it('找不到者列入missing', async function() {
+            let { assets, missing } = await readAssets('![p](pics/圖.png)\n![n](pics/no.png)', fdTmp)
             assert.strict.equal(assets.length, 1)
             assert.strict.deepEqual(missing, ['pics/no.png'])
         })
 
-        it('dirMd未給以cwd為基準', function() {
-            let { assets, missing } = readAssets('![c](test/cocktail.svg)')
+        it('dirMd未給以cwd為基準', async function() {
+            let { assets, missing } = await readAssets('![c](test/cocktail.svg)')
             assert.strict.equal(assets.length, 1)
             assert.strict.deepEqual(missing, [])
+        })
+
+        //規則帳本 R-IMG-3: 轉檔時引用內之{title}為來源檔名, 讀檔與送出之路徑須各自換成該端之名稱
+        it('title: 引用內之{title}換成來源檔名後讀檔, 回傳之path為服務端之檔名; 未給或空字串者不取代', async function() {
+            fs.mkdirSync(path.resolve(fdTmp, 'r.md'), { recursive: true })
+            fs.writeFileSync(path.resolve(fdTmp, 'r.md/r.md.png'), 'IMG4')
+            let md = '![p](<{title}/{title}.png>)\n![n]({title}x.png)'
+            let read = async (...a) => {
+                let { assets, missing } = await readAssets(md, fdTmp, ...a)
+                return [assets.map((v) => [v.path, Buffer.from(v.base64, 'base64').toString('utf8')]), missing]
+            }
+            assert.strict.deepEqual(await read({ title: 'r.md' }), [[['r/r.png', 'IMG4']], ['r.mdx.png']]) //服務端之名稱去除副檔名
+            for (let a of [[], [{}], [{ title: '' }], [{ title: undefined }], [{ title: null }], [undefined]]) {
+                assert.strict.deepEqual(await read(...a), [[], ['{title}/{title}.png', '{title}x.png']], JSON.stringify(a))
+            }
+            for (let title of [1, true, ['a'], {}]) {
+                await assert.rejects(readAssets(md, fdTmp, { title }), (e) => {
+                    assert.strict.equal(e, 'invalid opt.title: must be a string')
+                    return true
+                })
+            }
+        })
+
+        it('相對之dirMd以呼叫當時之工作資料夾為準', async function() {
+            let cwd = process.cwd()
+            let p = readAssets('![p](pics/圖.png)', path.relative(cwd, fdTmp))
+            process.chdir(fdTmp)
+            try {
+                let { assets, missing } = await p
+                assert.strict.deepEqual([assets.length, missing], [1, []])
+            }
+            finally {
+                process.chdir(cwd)
+            }
         })
 
     })
@@ -879,6 +925,17 @@ describe('rmApiClient', function() {
             finally {
                 delete process.env.WMD2DOCX_TOKEN
             }
+        })
+
+        //資產之名稱與轉檔時實際引用者為同一字串, 起首空白者亦然
+        it('cvMdTo 圖檔所在資料夾之名稱以空白起首者照常轉檔', async function() {
+            let fd = path.resolve(fdTmp, 'space')
+            fs.mkdirSync(path.resolve(fd, ' p'), { recursive: true })
+            fs.writeFileSync(path.resolve(fd, ' p/a.png'), genTallPng(8, 8))
+            fs.writeFileSync(path.resolve(fd, 's.md'), '![a](< p/a.png>)\n\n<img src=" p/a.png">')
+            let r = await cvMdTo({ host, port, token, fpInMd: path.resolve(fd, 's.md'), fpOutHtml: path.resolve(fd, 's.html') })
+            assert.strict.equal(r.nAssets, 1)
+            assert.strict.equal(fs.readFileSync(path.resolve(fd, 's.html'), 'utf8').split('src="data:image/png;base64,').length, 3)
         })
 
         //MD-D6(V20): 本機檔不存在之訊息不回顯路徑

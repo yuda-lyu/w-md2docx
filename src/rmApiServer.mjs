@@ -19,7 +19,9 @@ import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import Hapi from '@hapi/hapi'
 import createServGate from 'w-serv-gate/src/createServGate.mjs'
 import cvMdTo from './cvMdTo.mjs'
-import { toErrText, stageOfFail, msgQueueTimeout, checkDocxReady, getQueueSize, genFpTmpl, cleanWorkDir, normTocReq, normKeepReq, normMd2htmlReq, normHtml2docxReq } from './utils.mjs'
+import chkDocxRels from './docxExtRels.mjs'
+import { hasBannedFields } from './docxFields.mjs'
+import { toErrText, stageOfFail, msgQueueTimeout, checkDocxReady, getQueueSize, genFpTmpl, cleanWorkDir, stripDataUri, normTocReq, normKeepReq, normMd2htmlReq, normHtml2docxReq } from './utils.mjs'
 
 
 //fdSelf (場景B: 內建模板隨模組所在資料夾, 不依啟動時之相對路徑漂移)
@@ -167,7 +169,9 @@ function classifyFail(msg) {
  *
  * 回應之docx與html以base64置於單一JSON字串，受字串長度上限限制：兩者base64字元數合計超過上限(約401,866,734位元組之檔案)時回500與指出原因之訊息，服務不中止；圖片本身不受此限(docx階段以圖檔路徑引用，不內嵌base64)。請求大小上限opt.maxMb則限制夾帶之資產與模板。GET /api/health之exeFound與exePath為轉檔器是否已備妥於w-html2docx之快取(診斷用)；他行程正下載轉檔器(持有取得鎖)時不等候該下載，立即回應exeFound為false與exeDownloading為true(此時並非缺檔)。
  *
- * 請求之optMd2html與optHtml2docx只轉交排版類白名單鍵(見utils之keysMd2htmlReq、keysHtml2docxReq)，其餘鍵(如htmlTemp、fpInTemp、timeout、saveRetryCount、saveRetryInterval)一律忽略而不拒收。請求之mdBase64、templateBase64(或template.base64)、assets[i].base64給了而非base64字串(不容許空白與換行)時回400。assets[i].path為絕對路徑、跳出作業夾、含Windows保留之名稱或以點、空格結尾之名稱、寫不成檔案者回400。請求之templateName須恰為GET /api/health之templates其中之一(同時夾帶模板者亦同)，否則回400，不改用預設模板；undefined、null與空字串視為未給而用opt.templateDef。請求之keepWork、keepTmp一律忽略，工作資料夾是否保留由服務端opt.keepWork決定。
+ * 請求之optMd2html與optHtml2docx只轉交排版類白名單鍵(見utils之keysMd2htmlReq、keysHtml2docxReq)，其餘鍵(如htmlTemp、fpInTemp、timeout、saveRetryCount、saveRetryInterval)一律忽略而不拒收。請求之mdBase64、templateBase64(或template.base64)、assets[i].base64給了而非base64字串(不容許空白與換行)時回400。assets[i].path為絕對路徑、跳出作業夾、含Windows保留之名稱或以點、空格結尾之名稱、名稱含冒號等Windows不許之字元、寫不成檔案者回400。請求之templateName須恰為GET /api/health之templates其中之一(同時夾帶模板者亦同)，否則回400，不改用預設模板；undefined、null與空字串視為未給而用opt.templateDef。請求之keepWork、keepTmp一律忽略，工作資料夾是否保留由服務端opt.keepWork決定。
+ *
+ * 請求夾帶之模板(templateBase64或template.base64)可帶data URI前綴(型別後可有參數，不分大小寫)；模板含超連結以外之外部關聯(如連結圖片、附加範本、連結物件)者，不寫檔、不啟動Word，回400與'invalid templateBase64: must not contain external relationships other than hyperlinks'(夾帶於template.base64者以該名稱開頭)；含匯入之文件(altChunk)者為'invalid templateBase64: must not contain imported documents (altChunk)'，含會讀別的檔案、連線、詢問或不認得之欄位者為'invalid templateBase64: must not contain fields that read files, connect or ask, or that are not recognized'，處置皆同。服務端自己之模板不檢查。
  *
  * 請求之md只能引用本次作業夾內之圖檔(即assets所給者)、data:與錨點(超連結不受限)：以絕對路徑、UNC、跳出作業夾之相對路徑、網址(含協定相對)或file:引用圖片，或含其他可載入之引用(srcset、影音、svg之href、background、style之url()等指向data:以外者)，回400固定訊息'invalid md: must not reference resources outside the working folder (images must be files given in assets or data URIs, other resources only data URIs)'，不讀該檔、不連線、不啟動Word(cvMdTo之opt.imgFdLimit=true，由w-md2html判定)。產docx而以data:網址給之svg其內容不能解析為svg者，回400與'invalid md: N SVG picture(s) given as data URIs can not be parsed as SVG'。
  *
@@ -186,7 +190,7 @@ function classifyFail(msg) {
  * @param {String} [opt.host='0.0.0.0'] 輸入監聽位址非空字串(去除頭尾空白)，給了而無效(非字串、空字串、全空白)時reject Error('invalid opt.host: must be a non-empty string')，預設'0.0.0.0'
  * @param {String} [opt.token=''] 輸入權杖字串(去除頭尾空白)，非空時/api/health、/api/selftest、/api/convert須帶x-api-token標頭；未給(undefined、null)或空字串為不驗證，任何能連線者皆可使用，啟動時輸出一則提示。取自環境變數者須先檢查有值再傳入：未設之變數為undefined，視為未給而不驗證。給了而非字串或全空白時reject Error('invalid opt.token: must be an empty string or a string that is not only whitespace')，含空白、非可見ASCII字元或逾4096字者reject Error('createServGate: invalid opt.token: must be a string of 1 to 4096 visible ASCII characters without spaces')，皆不建立任何資料夾，預設''
  * @param {Number} [opt.maxMb=256] 輸入請求大小上限正數，單位MB，上限8589934591(換算之位元組數不超過安全整數)，非預期之輸入(0、負數、超過上限、Infinity、非數字等)採預設，預設256
- * @param {String} [opt.dirTemplates=''] 輸入docx模板資料夾位置字串，可以是目錄連結，其內之模板可以是指向檔案之連結，未給或非預期之輸入則用本套件src/templates，預設''
+ * @param {String} [opt.dirTemplates=''] 輸入docx模板資料夾位置字串，可以是目錄連結，其內以.docx結尾之檔案為模板(可以是指向檔案之連結，資料夾不列入)，未給或非預期之輸入則用本套件src/templates，預設''
  * @param {String} [opt.dirWork=''] 輸入工作資料夾位置字串，可以是目錄連結，未給或空字串則用系統暫存夾下之w-md2docx。啟動時與其後每小時清除其內逾6小時之作業資料夾與暫存模板，只刪名稱與種類皆符合本套件所寫出者，其餘不動(見utils之cleanWorkDir)。給了而無效(非字串、全空白、含NUL)時reject Error('invalid opt.dirWork: must be a non-blank path string without NUL (or an empty string for the default)')且不建立任何資料夾，預設''
  * @param {String} [opt.templateDef='temp.docx'] 輸入預設模板檔名字串，非預期之輸入採預設，預設'temp.docx'
  * @param {Boolean} [opt.autoStart=true] 輸入是否立即啟動服務布林值，非預期之輸入採預設，預設true
@@ -303,12 +307,12 @@ async function rmApiServer(opt = {}) {
     //note: 排除 Word 開檔期間於同資料夾建立之擁有者檔(~$ 開頭), 如以 temp.docx 為模板轉檔時之 ~$mp.docx, 其非模板且轉檔結束即刪除
     let isTemplateName = (fn) => /\.docx$/i.test(fn) && !fn.startsWith('~$')
 
-    //listTemplates: 列出可用之 docx 模板檔名
+    //listTemplates: 列出可用之 docx 模板檔名, 只列檔案(含指向檔案之連結), 使列出者皆可指定
     let listTemplates = () => {
         if (!fsIsFolder(dirTemplates, { followLink: true })) { //模板夾本身可以是連結
             return []
         }
-        return fs.readdirSync(dirTemplates).filter(isTemplateName)
+        return fs.readdirSync(dirTemplates).filter((fn) => isTemplateName(fn) && fsIsFile(path.resolve(dirTemplates, fn), { followLink: true }))
     }
 
     //getFpTemplateDef: 取預設模板位置(不存在則回空字串)
@@ -323,19 +327,48 @@ async function rmApiServer(opt = {}) {
         if (v === undefined || v === null || v === '') {
             return ''
         }
-        if (isstr(v)) {
-            v = v.replace(/^data:[^;]+;base64,/, '')
-        }
+        v = stripDataUri(v)
         if (!isestr(v) || !isb64(v)) {
             throw new Error(`invalid ${key}: must be a base64 string`)
         }
         return v
     }
 
+    //readTemplate: 取請求夾帶之模板內容(Buffer), 未給回 null; 含超連結以外之外部關聯、匯入之文件、會讀檔或連線或詢問之欄位者拋錯(不寫檔、不啟動Word; 規則帳本 R-SEC-8)
+    //note: 不是可讀之docx者, 產docx時與Word開不了該模板之失敗同一處置; 只產html時不使用模板, 照常轉檔
+    let readTemplate = async (inp) => {
+        let key = 'templateBase64'
+        let b64 = readTemplateB64(inp, key)
+        if (b64 === '') {
+            key = 'template.base64'
+            b64 = readTemplateB64(inp, key)
+        }
+        if (b64 === '') {
+            return null
+        }
+        let buf = Buffer.from(b64, 'base64')
+        let msg = ''
+        try {
+            msg = await chkDocxRels(buf)
+            if (msg === '' && hasBannedFields(buf)) {
+                msg = 'must not contain fields that read files, connect or ask, or that are not recognized'
+            }
+        }
+        catch (err) {
+            if (get(inp, 'out') !== 'html') {
+                throw new Error(`Failed to convert html to docx: can not read the template: ${toErrText(err)}`)
+            }
+        }
+        if (msg !== '') {
+            throw new Error(`invalid ${key}: ${msg}`)
+        }
+        return buf
+    }
+
     //pickTemplate: 決定本次使用之模板
     //順序: 請求端夾帶(base64) > 請求指定之服務端模板名 > 服務端預設模板 > 空(交由底層自行決定)
     //回傳 { fpInTemp, from, fpTmpDel } ; fpTmpDel 為須於用畢刪除之暫存模板檔
-    let pickTemplate = (inp) => {
+    let pickTemplate = async (inp) => {
 
         //templateName: 未給(undefined、null、空字串)才用預設, 給了須恰為清單內之名稱(不去除空白、不取路徑之末段)
         //why: 靜默改用預設模板者, 請求端得到版面不同之成功結果而看不出原因; 同時夾帶模板者亦檢查
@@ -347,21 +380,18 @@ async function rmApiServer(opt = {}) {
             if (isstr(fn) && fns.includes(fn)) {
                 fpName = path.resolve(dirTemplates, fn)
             }
-            if (fpName === '' || !fsIsFile(fpName, { followLink: true })) {
+            if (fpName === '') {
                 //訊息列出服務端可用之模板名(服務端資料), 不回顯請求之值
                 throw new Error(`invalid templateName: must be one of the available templates (${fns.join(', ') || 'none'})`)
             }
         }
 
         //請求端夾帶
-        let b64 = readTemplateB64(inp, 'templateBase64')
-        if (b64 === '') {
-            b64 = readTemplateB64(inp, 'template.base64')
-        }
-        if (b64 !== '') {
+        let buf = await readTemplate(inp)
+        if (buf !== null) {
             fs.mkdirSync(dirWork, { recursive: true })
             let fp = genFpTmpl(dirWork)
-            fs.writeFileSync(fp, Buffer.from(b64, 'base64'), { flag: 'wx' })
+            fs.writeFileSync(fp, buf, { flag: 'wx' })
             return { fpInTemp: fp, from: 'request', fpTmpDel: fp }
         }
 
@@ -406,7 +436,7 @@ async function rmApiServer(opt = {}) {
 
     //convertCore: 依請求內容轉檔(模板由服務端決定後交由核心處理)
     let convertCore = async (inp) => {
-        let rTemp = pickTemplate(inp)
+        let rTemp = await pickTemplate(inp)
         try {
 
             //toc (true或設定物件), 其Word時限由服務端決定

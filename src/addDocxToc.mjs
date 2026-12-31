@@ -9,6 +9,7 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsCopyFileSafe from 'wsemi/src/fsCopyFileSafe.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
 import { prepDocxToc, checkDocxToc } from './docxToc.mjs'
+import { lockFields, unlockFields } from './docxFields.mjs'
 import { toErrText, readQueueTimeoutMs, runExclusive, assertReadable } from './utils.mjs'
 
 
@@ -146,6 +147,8 @@ function readTimeoutMs(opt) {
  *
  * 標題以段落之大綱階層判斷，第1個標題即視為正文之始(前置章節除外)：Markdown以單一#為文件標題、##為章者，文件標題會列為目錄第1層且正文自其起算；欲置於封面請以非標題之段落撰寫(如<div pretitle>)。
  *
+ * 欄位只更新只用文件自身內容者(目錄與交互參照、編號、頁碼與節、日期、統計、標題等文件摘要、運算與條件等，見docxFields.mjs之namesFree)；其餘保有模板或原檔之文字：會讀別的檔案、連線或詢問者(如INCLUDEPICTURE、INCLUDETEXT、LINK、DATABASE、FILLIN)、會帶出執行主機或暫存檔之資料者(如FILENAME、AUTHOR、USERNAME、TEMPLATE)、合併列印與表單等欄位，以及不認得者。此類欄位於更新期間鎖定、存檔後解除，日後於Word內可照常更新。
+ *
  * Word更新以Windows內建之PowerShell 5.1(powershell.exe)經COM驅動，檔案位置以環境變數只給該次子行程(不改動本行程之環境變數)，腳本以-EncodedCommand帶於命令列、不寫成檔案(獨立之腳本檔會被防毒軟體誤判隔離，且VBScript已公告淘汰，故不使用)；故需Windows、Microsoft Word與powershell.exe。逾時被終止時，經COM啟動之WINWORD行程可能殘留，須人工確認後結束。
  *
  * 覆寫原檔時先於同一資料夾寫好完整之暫存檔，再改名取代原檔(wsemi之fsCopyFileSafe)，寫到一半中斷時原檔不變(行程中止者會留下以原檔名開頭、.tmp結尾之暫存檔)。原檔被其他程式開著(含只讀)或為唯讀而無法取代時至多重試9次，重試期間為同步等待(合計至多2250毫秒，其間同一行程不處理其他事)，仍失敗者reject 'can not write docx: operation failed (code …)'，原檔不變。取代後之檔採所在資料夾之權限，原檔自身所設之權限不保留，需要者請設在資料夾，或於完成後重設。原檔另有硬連結名稱者只更新fpDocx此名稱，其餘名稱維持舊內容。處理期間所在資料夾被刪除者，會重建該資料夾並寫入。
@@ -220,15 +223,20 @@ async function addDocxToc(fpDocx, opt = {}) {
     let fpTmpIn = genTmpFilePath('docx', { prefix: 'wmd2docx_toc_in_' }) //系統暫存夾, 前綴+pid+亂數(wsemi genTmpFilePath)
     let fpTmpOut = genTmpFilePath('docx', { prefix: 'wmd2docx_toc_out_' })
     try {
-        fs.writeFileSync(fpTmpIn, prep.u8)
+        let locked = lockFields(prep.u8) //只讓只用文件自身內容之欄位更新, 其餘於 Word 更新期間鎖定(規則帳本 R-FIELD-1)
+        fs.writeFileSync(fpTmpIn, locked.u8)
         let rWord = await runExclusive(() => runWord(fpTmpIn, fpTmpOut, timeoutMs), { queueTimeoutMs })
         if (!fsIsFile(fpTmpOut) || fs.statSync(fpTmpOut).size === 0) {
             return Promise.reject('Word reported success but the updated docx was not generated')
         }
         assertReadable(fpTmpOut, 'docx updated by Word')
-        let chk = checkDocxToc(new Uint8Array(fs.readFileSync(fpTmpOut)), info)
+        let u8Word = new Uint8Array(fs.readFileSync(fpTmpOut))
+        let chk = checkDocxToc(u8Word, info)
         if (!chk.ok) {
             return Promise.reject(`TOC check failed (${chk.errs.length}): ${chk.errs.slice(0, 5).join('; ')}`)
+        }
+        if (locked.keep !== null) {
+            fs.writeFileSync(fpTmpOut, unlockFields(u8Word, locked.keep))
         }
 
         //覆寫原檔: 以 wsemi fsCopyFileSafe 先複製為同夾暫存檔再改名取代, 寫到一半中斷時原檔不變; 占用類錯誤於其內同步等待後重試
