@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate'
-import { decodeXml } from './docxXml.mjs'
+import { decodeXml, nameOf } from 'w-html2docx/src/docxXml.mjs'
 
 
 //上限: 關聯檔之個數與解開後之合計位元組數; 逾者視為損壞(一般模板為數十個、合計數十KB)
@@ -12,18 +12,6 @@ let typesLink = [
     'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
     'http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink',
 ]
-
-
-//nameOf: 取檔案於docx內之名稱供比對(反斜線視為斜線, 還原百分號編碼, 不分大小寫)
-function nameOf(name) {
-    try {
-        name = decodeURIComponent(name)
-    }
-    catch (err) {
-        //不是百分號編碼, 照用原名
-    }
-    return name.replace(/\\/g, '/').toLowerCase()
-}
 
 
 //readRels: 解出全部關聯檔, 回傳各檔內容之陣列; 個數、大小、重名者拋錯(於解壓縮之前判斷)
@@ -106,5 +94,4 @@ async function chkDocxRels(u8) {
 }
 
 
-export { nameOf }
 export default chkDocxRels

@@ -41,8 +41,8 @@
 |---|---|
 | `src/utils.mjs` | `unit-utils`、`unit-cvMdTo`、`unit-cvMdToDocx`、`unit-addDocxToc`、`api-rmApiServer`、`api-rmApiClient` |
 | `src/cvMdToDocx.mjs` | `unit-cvMdToDocx`、`unit-cvMdToDocxOut`(輸出位置與失敗時維持原狀)、`unit-cvMdToDocxImg`、`unit-cvMdTo`、`api-rmApiServer` |
-| `src/docxExtRels.mjs`、`src/rmApiServer.mjs` 之 `readTemplate`、`listTemplates`(R-SEC-8) | `unit-docxExtRels`、`unit-docxFields`、`api-rmApiServerTemplate`、`api-rmApiServer` |
-| `src/docxFields.mjs`、`htmlFields.mjs`(R-FIELD-1) | `unit-docxFields`、`unit-htmlFields`、`unit-cvMdToDocxFields`、`unit-addDocxToc`、`api-rmApiServerTemplate`、`unit-cvMdToDocx`(真 Word) |
+| `src/docxExtRels.mjs`、`src/rmApiServer.mjs` 之 `readTemplate`、`listTemplates`(R-SEC-8) | `unit-docxExtRels`、`api-rmApiServerTemplate`、`api-rmApiServer` |
+| 升 `w-html2docx` 而其 `docxFields`、`htmlFields`、`docxAuthors`、`docxXml` 有改(R-FIELD-1、R-AUTHOR-1、R-SEC-8) | `unit-htmlFields`、`unit-cvMdToDocxFields`、`unit-docxAuthors`、`unit-addDocxToc`、`unit-docxKeep`、`unit-docxToc`、`unit-docxExtRels`、`api-rmApiServerTemplate`、`unit-cvMdToDocx`(真 Word) |
 | 任一對外函數之路徑引數與選項、`src/utils.mjs` 之 `fixPath`(R-CWD-1) | `unit-relPath`、`unit-utils`、`api-rmApiClient` |
 | `src/utils.mjs` 之 `snapDeep`、`readSwitchOpt`,四個設定物件之讀取(R-SEC-2) | `unit-optSnapshot`、`unit-cvMdToDocxOut`、`unit-cvMdTo`、`api-rmApiClient` |
 | `src/htmlDataSvg.mjs`(R-IMG-5) | `unit-htmlDataSvg`、`unit-cvMdToDocxImg`、`unit-cvMdToDocx`〈圖片內嵌於docx〉 |

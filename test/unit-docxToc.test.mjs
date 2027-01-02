@@ -499,6 +499,22 @@ describe('docxToc', function() {
             }
         })
 
+        //既有同名樣式須為粗體, 為粗體者沿用而不另建; 樣式id含正規式字元者以原字比對, 不誤取相近之id
+        it('headStyles: 模板已有同名之粗體樣式者沿用該樣式而不另建, 其id含正規式字元亦同', function() {
+            let z = unzipSync(buildDocx(cover() + bodyStd))
+            let sty = strFromU8(z['word/styles.xml'])
+            let add = [
+                '<w:style w:type="paragraph" w:customStyle="1" w:styleId="HXa"><w:name w:val="相近之樣式"/></w:style>', //不是粗體, 位於前
+                '<w:style w:type="paragraph" w:customStyle="1" w:styleId="H.a"><w:name w:val="自訂章標題"/><w:rPr><w:b/></w:rPr></w:style>',
+            ].join('')
+            let u8 = zipSync({ ...z, 'word/styles.xml': strToU8(sty.replace('</w:styles>', () => `${add}</w:styles>`)) })
+            let r = prepDocxToc(u8, { headStyles: ['自訂章標題'] })
+            let ps = listParas(readPart(r.u8, 'word/document.xml'))
+            assert.strict.deepEqual(['第一章 緒論', '1.1 背景', '1.1.1 細節'].map((t) => byText(ps, t).pStyle), ['H.a', 'H.a', 'H.a'])
+            assert.strict.deepEqual(childNames(readPart(r.u8, 'word/styles.xml')).filter((v) => v === '自訂章標題'), ['自訂章標題'])
+            assert.strict.equal(readPart(r.u8, 'word/styles.xml').includes('WMdTocHead'), false)
+        })
+
         it('模板之頁碼格式非阿拉伯數字者: 正文節改為阿拉伯數字自1起, 目錄節為大寫羅馬數字; pageNumbers為false者不動', function() {
             let sect = getSectFinal().replace(/<w:pgNumType\b[^>]*\/>/, '')
             for (let v of ['<w:pgNumType w:fmt="lowerRoman"/>', '<w:pgNumType w:fmt="lowerRoman" w:start="5"/>', '<w:pgNumType w:start="5" w:fmt="upperLetter"/>', '<w:pgNumType w:start="5"/>', '<w:pgNumType w:fmt="lowerRoman" w:chapStyle="1"/>', '']) {

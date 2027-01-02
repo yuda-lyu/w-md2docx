@@ -53,3 +53,4 @@
 | 2027-01-01 | 全域技能 | role-coder-for-validate(references/服務與外部值.md) | #44 建議於「檢查外部之內容後再交出」補兩條:①判讀 XML 之元素與屬性須以命名空間辨認,只看去掉前綴之名稱會與下游程式之判讀不同;②壓縮檔內可有同名之檔,解壓縮只得其中一份,檢查前須先拒絕重複之名稱 | R-FIELD-1、R-SEC-8;`unit-docxFields`〈scanFields: 不屬於Word之命名空間…〉〈hasBannedFields: 不是docx…〉 |
 | 2027-01-01 | 處置 | – | 承接 #40、#41:皆採納,列入 w-html2docx 之下一輪:欄位之處理移至該套件,本套件其後只留目錄階段;作者與最後修改者於產出後清空(現況為執行 Word 之帳號名稱,完成前不變).承接 #42～#44:皆採納,已寫入 role-coder-for-office-com §4、role-coder-for-test(`references/hostile-input-options-identity.md`)、role-coder-for-validate(`references/服務與外部值.md`) | 主控 |
 | 2027-01-01 | 處置 | – | 承接 2026-12-31 之 w-md2html `getImgRefs` 輕量路徑一列:採納為低優先,w-md2html 下次改版時評估 | 主控 |
+| 2027-01-02 | 處置 | – | 承接 #40、#41:已完成.欄位之判讀與處理移至 w-html2docx(其規則帳本 R-FIELD-01～03),作者與最後修改者由其清除(R-AUTHOR-01、02),本套件只留目錄階段、限定來源之移除與請求夾帶模板之拒收(R-FIELD-1、R-AUTHOR-1).承接 #39 ①:w-html2docx 1.0.115 起已拒絕,以真 Word 確認 | 本輪 |

@@ -15,6 +15,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import maskDiagUrl from 'wsemi/src/maskDiagUrl.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
+import replace from 'wsemi/src/replace.mjs'
 import pmRetry from 'wsemi/src/pmRetry.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
@@ -143,7 +144,7 @@ let isShowable = (v) => isstr(v) && /[^\s\p{Cc}\p{Bidi_Control}]/u.test(v)
 //why: 服務可能是別人的, 而訊息常直接印到終端機: ESC序列可清除畫面或偽造輸出, 雙向控制字元可使檔名看起來不同
 //note: 先遮罩再截斷, 跨越截斷處之權杖才不會留下前段
 function cleanServText(v, errText, maxLen) {
-    return strOneline(errText(v).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' '), maxLen)
+    return strOneline(errText(v), maxLen, { useCleanCtl: true })
 }
 
 
@@ -232,7 +233,18 @@ async function scanAssetPaths(md) {
 
 
 //fillTitle: 取將引用內之'{title}'換成title之函數
-let fillTitle = (title) => (ref) => ref.replaceAll('{title}', () => title)
+let fillTitle = (title) => (ref) => replace(ref, '{title}', title)
+
+
+//readInput: 讀入檔案, 失敗時以固定說明與錯誤碼拋出(Node之訊息含完整路徑)
+function readInput(fp, name) {
+    try {
+        return fs.readFileSync(fp)
+    }
+    catch (err) {
+        throw new Error(`can not read ${name}: ${get(err, 'code', 'unknown error')}`)
+    }
+}
 
 
 //readAssetsCore: 同readAssets; fillLocal、fillSent將引用內之'{title}'換成本機、服務端之來源檔名(轉檔端於解析圖片路徑前亦如此取代)
@@ -252,7 +264,7 @@ async function readAssetsCore(md, dirMd, fillLocal, fillSent) {
 
         assets.push({
             path: fillSent(ref),
-            base64: fs.readFileSync(fpHit).toString('base64'),
+            base64: readInput(fpHit, `the asset file referenced in md (${fillLocal(ref)})`).toString('base64'),
         })
 
     }
@@ -425,8 +437,18 @@ async function cvMdTo(opt = {}) {
     }
 
     //md 與資產
-    let md = fs.readFileSync(fpInMd, 'utf8')
-    let { assets, missing } = await readAssetsCore(md, path.dirname(fpInMd), fillTitle(path.parse(fpInMd).name), fillTitle(toSafeName(name)))
+    let md = ''
+    let assets = []
+    let missing = []
+    try {
+        md = readInput(fpInMd, 'opt.fpInMd').toString('utf8')
+        let r = await readAssetsCore(md, path.dirname(fpInMd), fillTitle(path.parse(fpInMd).name), fillTitle(toSafeName(name)))
+        assets = r.assets
+        missing = r.missing
+    }
+    catch (err) {
+        return Promise.reject(toErrText(err))
+    }
     if (missing.length > 0) {
         //why: 轉檔端(w-md2html)對缺圖一律 reject, 本機先擋下可省去夾帶其餘資產之上傳
         return Promise.reject(`${missing.length} asset file(s) referenced in md do not exist: ${missing.join(', ')}`)
@@ -443,7 +465,12 @@ async function cvMdTo(opt = {}) {
         if (!fsIsFile(fpInTemp, { followLink: true })) {
             return Promise.reject('fpInTemp does not exist') //why: 不回顯本機路徑(MD-D6, V20)
         }
-        body.templateBase64 = fs.readFileSync(fpInTemp).toString('base64')
+        try {
+            body.templateBase64 = readInput(fpInTemp, 'opt.fpInTemp').toString('base64')
+        }
+        catch (err) {
+            return Promise.reject(toErrText(err))
+        }
     }
 
     //headers

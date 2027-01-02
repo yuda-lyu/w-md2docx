@@ -36,14 +36,21 @@
 | 作業夾 | `job_<16 個英數>` | 資料夾 | `job_<13 位毫秒時戳>_<1 至 6 個小寫英數>` |
 | 暫存模板 | `tmpl_<數字>.<8 個英數>.docx`(wsemi `genTmpFilePath` 之格式) | 一般檔案 | `tmpl_<13 位毫秒時戳>_<1 至 6 個小寫英數>.docx` |
 
-- `cleanWorkDir` 只刪名稱與種類皆符合且逾 `msAge` 者;名稱相符之連結依其自身之時間判定,只刪連結.其餘名稱不論多相近、放了多久,一律不動.個別項目刪不掉者(如被占用)略過而不拋錯,其後各項照常處理,該項留待其後之清理(其內已刪去部分內容者時間會更新,約再過 `msAge` 才刪);why:拋錯者會使服務不能啟動,其後各項也不清理.
+- `cleanWorkDir` 只刪名稱與種類皆符合且逾 `msAge` 者;作業夾之時間取其自身與其內各項目之最新者(`msNewest`),任一項讀不到時間者不刪;why:對既有之檔寫入不會更新所在資料夾之修改時間,只看資料夾會把使用中之作業夾當成逾時.名稱相符之連結依其自身之時間判定,只刪連結.其餘名稱不論多相近、放了多久,一律不動.個別項目刪不掉者(如被占用)略過而不拋錯,其後各項照常處理,該項留待其後之清理(其內已刪去部分內容者時間會更新,約再過 `msAge` 才刪);why:拋錯者會使服務不能啟動,其後各項也不清理.
 - why:只比前綴會把使用者自己之檔案或整個資料夾(如 `tmpl_company.docx`)當成本套件所留而刪除,無法復原;產生與辨認分處兩地者,日後只改一邊即不再清除.
 - 工作資料夾與模板資料夾本身可以是目錄連結:`cleanWorkDir` 與 `listTemplates` 之 `fsIsFolder` 給 `{ followLink: true }`.wsemi 之 `fsIsFolder` 預設不跟進連結,未給者整夾不清理、模板清單為空,而且沒有任何提示.
 - `rmApiServer` 於啟動時與其後每小時各清理一次.啟動時失敗者拋錯而不能啟動;每小時之回調自行接住拋錯,記一則 `[w-md2docx rmApiServer] cleanup failed`(R-SEC-6),下一小時再試.why:計時器回調之拋錯無人接住,會結束整個行程.
 - 改 `job_`、`tmpl_` 之命名或升 wsemi 而 `genID`、`genTmpFilePath` 之格式改變時,舊格式須併入 `kindOfWorkName`,舊版留下者才清得掉.
 - `listTemplates` 只列檔案(`fsIsFile` 給 `{ followLink: true }`),列出者與可指定者為同一集合(2026-12-31,mx2009;測試:`api-rmApiServerTemplate`〈模板夾內…〉2 案).
 - 盤點:Grep `job_|tmpl_` `src/`,產生與辨認只在 `utils.mjs` 之上述三個函數(`transErrAsset` 由訊息內之路徑找作業夾者除外);Grep `cleanWorkDir\(|genFpTmpl\(|genJobName\(` `src/`,呼叫處為 `rmApiServer.mjs` 之清理 2 處與暫存模板 1 處、`cvMdTo.mjs` 之作業夾 1 處;Grep `fsIsFolder\((dirWork|dirTemplates)` `src/`,2 處皆給 `followLink`.
-- 測試:`unit-utils`〈cleanWorkDir〉(相近名稱之檔案與資料夾各一輪、種類不符、舊命名、產生與辨認互相釘住、工作夾為連結、個別項目暫時刪不掉);`api-rmApiServerLimit`〈殘留之清理〉(啟動與每小時之接線、失敗後服務照常、工作夾與模板夾為連結).
+- 測試:`unit-utils`〈cleanWorkDir〉(相近名稱之檔案與資料夾各一輪、種類不符、舊命名、產生與辨認互相釘住、工作夾為連結、個別項目暫時刪不掉、其內有新寫之檔、讀不到時間);`api-rmApiServerLimit`〈殘留之清理〉(啟動與每小時之接線、失敗後服務照常、工作夾與模板夾為連結).
+
+### R-STOP-1 服務之停止可重複呼叫(2027-01-02)
+
+- 規則:`rmApiServer` 回傳之 `stop` 於停止進行中、停止之事件處理函數內、停止完成後再呼叫者,皆得首次呼叫之同一個 Promise,不拋錯;經 `server.start()` 再次啟動者重新計.why:hapi 之 `server.stop()` 於停止進行中再呼叫會拋錯,而使用端之收尾常不只一處.
+- 每小時之清理於首次呼叫 `stop` 時即停止.
+- 盤點:Grep `server\.stop\(` `src/rmApiServer.mjs` 為 1 處(`stop` 內).
+- 測試:`api-rmApiServer`〈stop:…〉.
 
 ## 三、破壞性變更紀錄
 
@@ -70,7 +77,5 @@
 - (md1080)SVG 圖本身所含之外部引用不另檢(w-md2html 之 `imgFdLimit` 只判 md／html 之引用).2026-12-12 以真 Word 與本機記錄伺服器(哨兵檔為紅色 PNG)實測,`imgFdLimit` 為 `true`:①作業夾內之 SVG 檔(`![](a.svg)`)內之 `href`、`xlink:href`、檔案網址、相對跳出與 CSS `url()`,html 與 docx 兩路徑皆 0 次請求、未讀入哨兵;②md 內之 `data:image/svg+xml` SVG(內含 http 與 file 引用):作 `<img>` 於 out=html 原樣保留(`data:`)、0 次請求,於 out=docx 當時因 Word 無法解析而轉換失敗(2026-12-30 起改為 SVG 檔後轉換,R-IMG-5;其內含外部引用者即同①,未另以記錄伺服器重測);作 style 背景於 html 與 docx 皆 0 次請求;③`<style>` 元素與使用端之 `<link>` 由清理移除,style 屬性內之 `@import`、`image-set()` 等一律被 `imgFdLimit` 拒絕,故 `data:text/css` 無可載入之入口(此項為依 w-md2html 行為之推論,未以 `data:text/css` 逐一實測).探測腳本為一次性,未入專案.
 - (2026-12-30 原載 → 改為)原載「請求上傳之模板所含之外部關聯不檢查」→ 改為服務端拒收(超連結除外),見 R-SEC-8.該檢查只看關聯,不看模板其餘內容.
 - w-md2html 於圖表編號對不上時以 `console.log` 印一行 `warning: N reference(s) match no figure/table name`,只有筆數,不含 md 之文字(1.1.96 實測;1.1.80 曾連同 `{…}` 原文印出,該敘述已過時).不受 `logDetail`／`funLog` 控制;w-md2html 另有 `funLog` 選項可接管並取得原文,本套件不轉接(R-SEC-6 之範圍為本套件自身之輸出).
-- (md1069)`docxXml.mjs` 之 `escRe`(盤查 MD29:改用 lodash-es `escapeRegExp`)本輪未做:lodash-es 不在 `package.json` 之 dependencies,依任務書不改相依,已回報主控.
 - 產物內不可更新之欄位(如 `FILENAME`、`AUTHOR`)存於檔內之文字為模板或 md 原有者,由 Word 更新該欄位時才換成實際值(R-FIELD-1).不經 Word 直接讀取 docx 內容之程式看到的是原有之文字.
-- 結構讀不出之本機模板(不是 zip、XML 不合格式)照原檔交由 Word 判定,其內之欄位不經 R-FIELD-1 處理;服務端夾帶者已拒收(R-SEC-8).
-- 產物之文件屬性(`docProps/core.xml` 之作者與最後修改者)為執行 Word 之帳號於 Word 內所設之使用者名稱,由 Word 存檔時寫入.
+- 結構讀不出之本機模板(不是 zip、XML 不合格式)照原檔交由 Word 判定(w-html2docx 之 R-FIELD-03),其內之欄位不經 R-FIELD-1 處理;服務端夾帶者已拒收(R-SEC-8).

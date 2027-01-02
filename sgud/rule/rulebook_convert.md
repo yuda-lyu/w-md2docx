@@ -76,12 +76,12 @@
 - 規則:`fs.readFileSync` 單檔上限 2 GiB-1 位元組(`ERR_FS_FILE_TOO_LARGE`,訊息不指出是哪個檔);須整份讀入之 docx 於讀檔前呼叫 `assertReadable(fp, what)`,超過時以指出原因之訊息 reject,行程不中止.
 - 盤點:Grep `readFileSync(` `src/`.
 - 站點全集與判準:
-  - `src/cvMdToDocx.mjs` 之 keepCaption(已套)、轉出後解除與移除欄位(R-FIELD-1;已套,`imgFdLimit` 有給或模板與 md 有不可更新之欄位時才讀);中介 html 整份讀為字串(R-IMG-5),圖以路徑引用故其大小由 md 之文字與 `data:` 圖決定,逾字串上限者為通用錯誤,不另套
+  - `src/cvMdToDocx.mjs` 之 keepCaption(已套)、轉出後移除欄位(R-FIELD-1;已套,`imgFdLimit` 有給時才讀);中介 html 整份讀為字串(R-IMG-5),圖以路徑引用故其大小由 md 之文字與 `data:` 圖決定,逾字串上限者為通用錯誤,不另套
   - `src/addDocxToc.mjs` 之 toc 輸入 docx(已套)、Word 更新後之輸出 docx(已套;**未測**——需 Word 產出 > 2 GiB 之 docx)
   - `src/cvMdTo.mjs` 回傳用 docx/html:由 R-LIM-2 管(合計上限遠小於 2 GiB),不另套
   - `src/rmApiClient.mjs` 之資產、模板、md 文字:用戶端請求端,資產合計受服務端 `maxMb`(預設 256 MB)限制;單檔 > 2 GiB 或請求 JSON > 字串上限仍為通用錯誤(**已知不修**,範圍外)
-  - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`、`docxFields.mjs`、`htmlDataSvg.mjs`、`htmlFields.mjs`:記憶體內處理,不讀檔(不適用)
-  - `src/cvMdToDocx.mjs` 之模板(R-FIELD-1):讀不出者(含逾 2 GiB)照原模板交由 Word 判定,不另套
+  - `docxKeep.mjs`、`docxToc.mjs`、`docxXml.mjs`、`htmlDataSvg.mjs`:記憶體內處理,不讀檔(不適用)
+  - 轉檔階段之模板、html 與還原欄位之讀取在 w-html2docx(其 R-FIELD-03),不在本套件
 - 測試:`test/unit-utils.test.mjs`〈assertReadable〉(邊界 2^31-1 通過、2^31 拋錯,稀疏檔)、`test/unit-cvMdToDocx.test.mjs`(keepCaption、toc 經假轉檔器產 2^31 稀疏檔)、`test/unit-cvMdToDocxFields.test.mjs`(`imgFdLimit`,同上)、`test/unit-addDocxToc.test.mjs`.
 
 ### R-LIM-2 回傳 base64 之合計於讀檔與轉 base64 前先檢查 `assertB64Fit`

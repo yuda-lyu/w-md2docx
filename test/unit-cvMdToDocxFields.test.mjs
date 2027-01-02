@@ -7,7 +7,7 @@ import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
 import { parts, buildDocx, field } from './tools/docxFixture.mjs'
 
 
-//規則帳本 R-FIELD-1: 模板與md所帶之欄位, 於html轉docx期間只有可更新者會更新, 轉出後解除; 限定資源來源者不留下讀檔、連線、詢問與不認得之欄位
+//規則帳本 R-FIELD-1: 模板與md所帶之欄位於html轉docx期間之處理歸w-html2docx, 本套件不先處理; 限定資源來源者不留下讀檔、連線、詢問與不認得之欄位
 describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', function() {
 
     //check, 假轉檔器掛鉤僅支援Windows
@@ -23,8 +23,7 @@ describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', func
     let lockOf = (s) => s.replace('w:fldCharType="begin"', 'w:fldLock="true" w:fldCharType="begin"')
     let paras = (codes) => codes.map((c, i) => `<w:p>${field(c, `KEEP${i}`)}</w:p>`).join('')
     let mdField = (code, text) => `<p><span style="mso-element:field-begin"></span> ${code} <span style="mso-element:field-separator"></span>${text}<span style="mso-element:field-end"></span></p>`
-    let docOf = (b64) => strFromU8(unzipSync(new Uint8Array(Buffer.from(b64, 'base64')))['word/document.xml'])
-    let hashParts = (u8) => Object.entries(unzipSync(new Uint8Array(u8))).map(([k, v]) => `${k}:${Buffer.from(v).toString('base64')}`).join('\n')
+    let docOf = (b) => strFromU8(unzipSync(new Uint8Array(b))['word/document.xml'])
     let reMark = /W[0-9A-Za-z]{12} /g
 
     //makes: 假轉檔器產出docx之方式, 於子程序內執行, 引數為所收之html與模板內容
@@ -32,14 +31,7 @@ describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', func
         echo: '(html, temp) => temp', //如同Word將模板內容帶入結果
         fields: '() => fs.readFileSync(process.env.T_FIELDS)', //轉出含各種欄位者
         broken: `() => 'not a docx'`,
-        //各欄位之代碼為html內者(含記號), 且已鎖定
-        html: `(html) => {
-            let z = unzipSync(new Uint8Array(fs.readFileSync(process.env.FAKE_HTML2DOCX_DOCX)))
-            let codes = [...html.matchAll(/field-begin"><\\/span>(.*?)<span style="mso-element:field-separator/g)].map((m) => m[1].replace(/<[^>]*>/g, ''))
-            let s = codes.map((c) => '<w:p><w:r><w:fldChar w:fldCharType="begin" w:fldLock="1"/></w:r><w:r><w:instrText xml:space="preserve">' + c + '</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>x</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>').join('')
-            z['word/document.xml'] = strToU8(strFromU8(z['word/document.xml']).replace(/(<w:body>)[\\s\\S]*(<w:sectPr)/, (m, a, b) => a + s + b))
-            return zipSync(z)
-        }`,
+        imgs: '(html) => JSON.stringify([...html.matchAll(/ src="([A-Za-z]:[^"]*)"/g)].map((m) => fs.readFileSync(m[1], "utf8")))', //html所引用之圖檔內容
     }
 
     //convs: 於同一子程序內依序轉檔各案{ opt, make, reject, size, md, proto }(make為makes之鍵, size為產出該大小之檔, 皆未給者轉出fpFree; proto為轉檔期間放在Object.prototype之鍵值), 回傳各案之{ err, out, opt, html, fpHtml, temp, sys, rest }
@@ -48,7 +40,6 @@ describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', func
         let script = [
             `import fs from 'fs'`,
             `import path from 'path'`,
-            `import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'`,
             `let { default: cv } = await import(process.env.T_MOD)`,
             `let fd = process.env.T_FD, out = []`,
             //小檔讀得之Buffer與其他內容共用一塊記憶體; 以其後緊接另一個空zip之結尾, 驗證只取該檔之範圍
@@ -100,51 +91,42 @@ describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', func
         fs.rmSync(fdTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
     })
 
-    it('模板含不可更新之欄位: 轉檔器所收者為暫存之副本, 其內鎖定且讀檔與不認得者之代碼前有記號; 轉出後還原為原內容, 模板不變', function() {
+    //兩階段不得重複處理同一份文件: 欄位之記號、鎖定與還原皆於w-html2docx內
+    it('模板與md含不可更新之欄位: 皆照原樣交w-html2docx(模板為原位置, html為中介html), 不改寫轉出之內容, 模板不變', function() {
         this.timeout(180000)
+        let md = `# t\n\n${mdField('INCLUDETEXT x', 'A')}\n\n${mdField('PAGE', 'B')}\n\n${mdField('AUTHOR', 'C')}`
         let ori = fs.readFileSync(fpFields)
-        for (let o of convs([{ opt: { fpInTemp: fpFields }, make: 'echo' }, { opt: { optHtml2docx: { fpInTemp: fpFields } }, make: 'echo' }])) {
+        let fpsHtml = [0, 1].map((i) => path.resolve(fdTmp, `keep${i}.html`))
+        let rs = convs([{ opt: { fpInTemp: fpFields, fpOutHtml: fpsHtml[0] }, md, make: 'echo' }, { opt: { optHtml2docx: { fpInTemp: fpFields }, fpOutHtml: fpsHtml[1] }, md, make: 'echo' }])
+        for (let [i, o] of rs.entries()) {
+            let fpHtml = fpsHtml[i]
             assert.equal(o.err, null)
-            let fpUsed = o.opt.fpInTemp
-            assert.deepEqual([path.dirname(fpUsed), /^wmd2docx_.*\.docx$/.test(path.basename(fpUsed))], [fdSys, true])
-            let s = docOf(o.temp)
-            assert.equal((s.match(/ w:fldLock="true"/g) || []).length, 4) //FILENAME、INCLUDETEXT、NOSUCHFIELD與原已鎖定之AUTHOR
-            let marks = s.match(reMark)
-            assert.deepEqual([marks.length, new Set(marks).size, s.includes(`${marks[0]} INCLUDETEXT`), s.includes(`${marks[0]} NOSUCHFIELD`)], [2, 1, true, true])
-            assert.equal(hashParts(o.out) === hashParts(ori), true) //只剩原已鎖定者之鎖定
+            assert.deepEqual([o.opt.fpInTemp, o.fpHtml], [fpFields, fpHtml])
+            assert.equal(Buffer.from(o.temp, 'base64').equals(ori), true)
+            assert.deepEqual([o.html === fs.readFileSync(fpHtml, 'utf8'), o.html.match(reMark), o.html.split('mso-element:field-begin').length - 1], [true, null, 3])
+            assert.equal(o.out.equals(ori), true)
             assert.equal(fs.readFileSync(fpFields).equals(ori), true)
         }
     })
 
-    it('模板沒有不可更新之欄位, 或讀不出者, 照原位置交轉檔器; 未給模板者不另指定; 皆不改寫轉出之內容', function() {
+    //規則帳本 R-IMG-5
+    it('md以data:網址給SVG: 交w-html2docx者為另一份引用檔案之html, 另存之html不變; 沒有者交同一份', function() {
         this.timeout(180000)
-        let [a, b, c] = convs([{ opt: { fpInTemp: fpFree } }, { opt: { fpInTemp: fpBroken } }, {}])
-        assert.deepEqual([a.err, a.opt.fpInTemp, b.err, b.opt.fpInTemp, c.err, Object.hasOwn(c.opt, 'fpInTemp')], [null, fpFree, null, fpBroken, null, false])
-        assert.deepEqual([a, b, c].map((o) => o.out.equals(fs.readFileSync(fpFree))), [true, true, true])
+        let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>'
+        let md = `# t\n\n![a](data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')})`
+        let fpHtml = path.resolve(fdTmp, 'svg.html')
+        let [a, b] = convs([{ opt: { fpOutHtml: fpHtml }, md, make: 'imgs' }, { opt: { fpOutHtml: path.resolve(fdTmp, 'nosvg.html') }, make: 'imgs' }])
+        assert.deepEqual([a.err, a.fpHtml === fpHtml, a.html.includes('data:image/svg')], [null, false, false])
+        assert.deepEqual(JSON.parse(a.out.toString()), [svg])
+        assert.equal(fs.readFileSync(fpHtml, 'utf8').includes('data:image/svg'), true)
+        assert.deepEqual([b.err, b.fpHtml, b.out.toString()], [null, path.resolve(fdTmp, 'nosvg.html'), '[]'])
     })
 
-    it('md含不可更新之欄位: 交Word之html於代碼前加記號, 可更新者不變, 另存之html不加; 轉出後移除記號, 不解除轉出者之鎖定', function() {
+    it('模板讀不出者照原位置交轉檔器; 未給模板者不另指定; 皆不改寫轉出之內容', function() {
         this.timeout(180000)
-        let md = `# t\n\n${mdField('INCLUDETEXT x', 'A')}\n\n${mdField('PAGE', 'B')}\n\n${mdField('AUTHOR', 'C')}`
-        let fpHtml = path.resolve(fdTmp, 'keep.html')
-        let fpHtml2 = path.resolve(fdTmp, 'keep2.html')
-        let [o, o2, o3] = convs([{ opt: { fpOutHtml: fpHtml }, md, make: 'html' }, { opt: { fpOutHtml: fpHtml2 } }, { opt: { fpInTemp: fpFields }, md, make: 'echo' }])
-        assert.equal(o.err, null)
-        assert.equal(o.html.match(reMark).length, 2)
-        assert.deepEqual([/W[0-9A-Za-z]{12} (?:<[^>]*>)* *INCLUDETEXT x/, /W[0-9A-Za-z]{12} (?:<[^>]*>)* *PAGE/, /W[0-9A-Za-z]{12} (?:<[^>]*>)* *AUTHOR/].map((re) => re.test(o.html)), [true, false, true])
-        let html = fs.readFileSync(fpHtml, 'utf8')
-        assert.deepEqual([html.match(reMark), html.split('mso-element:field-begin').length - 1, o.fpHtml === fpHtml, path.extname(o.fpHtml)], [null, 3, false, '.html'])
-        let s = docOf(o.out)
-        assert.deepEqual([s.match(/W[0-9A-Za-z]{12}/g), (s.match(/fldLock="1"/g) || []).length], [null, 3])
-        assert.deepEqual(['INCLUDETEXT x', 'PAGE', 'AUTHOR'].map((v) => s.includes(v)), [true, true, true])
-
-        //沒有欄位者照用原中介html
-        assert.deepEqual([o2.err, o2.fpHtml], [null, fpHtml2])
-
-        //模板亦有者, 兩者所加之記號相同, 轉出後皆移除
-        assert.equal(o3.err, null)
-        assert.equal(o3.html.match(reMark)[0], docOf(o3.temp).match(reMark)[0])
-        assert.equal(hashParts(o3.out) === hashParts(fs.readFileSync(fpFields)), true)
+        let [a, b] = convs([{ opt: { fpInTemp: fpBroken } }, {}])
+        assert.deepEqual([a.err, a.opt.fpInTemp, b.err, Object.hasOwn(b.opt, 'fpInTemp')], [null, fpBroken, null, false])
+        assert.deepEqual([a, b].map((o) => o.out.equals(fs.readFileSync(fpFree))), [true, true])
     })
 
     it('imgFdLimit有給: 轉出之docx不留下讀檔、連線、詢問與不認得之欄位而保留其文字, 其餘欄位不變; 未給者皆保留', function() {
@@ -174,7 +156,7 @@ describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', func
         }
     })
 
-    it('轉檔失敗、或轉出者讀不出而無法還原時reject字串, 不產出docx; 沒有須處理者不讀取轉出之內容', function() {
+    it('轉檔失敗、或限定資源來源而轉出者讀不出時reject字串, 不產出docx; 未限定者不讀取轉出之內容', function() {
         this.timeout(180000)
         let [a, b, c, d, e] = convs([
             { opt: { fpInTemp: fpFields }, md: `# t\n\n${mdField('AUTHOR', 'C')}`, reject: 'boom' },
@@ -184,8 +166,8 @@ describe('cvMdToDocx 模板與md所帶之欄位(假轉檔器, 不需Word)', func
             { opt: { imgFdLimit: true }, size: 2 ** 31 }, //逾單檔可讀入之上限(不實寫)
         ])
         let msg = 'Failed to convert html to docx: can not restore the fields: invalid zip data'
-        assert.deepEqual([a, b, c].map((o) => [o.err, o.out === null]), [['Failed to convert html to docx: boom', true], [msg, true], [msg, true]])
-        assert.deepEqual([d.err, d.out.toString()], [null, 'not a docx'])
+        assert.deepEqual([a, c].map((o) => [o.err, o.out === null]), [['Failed to convert html to docx: boom', true], [msg, true]])
+        assert.deepEqual([b, d].map((o) => [o.err, o.out.toString()]), [[null, 'not a docx'], [null, 'not a docx']])
         assert.deepEqual([e.err, e.out], ['Failed to convert html to docx: can not restore the fields: docx is too large to be read into memory in one piece (2147483648 bytes, over the limit of 2147483647 bytes = 2 GiB)', null])
     })
 

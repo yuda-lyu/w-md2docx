@@ -1061,12 +1061,13 @@ describe('utils', function() {
             fs.utimesSync(fp, t, t)
         }
 
-        //put: 於夾內建立一項逾時者, 種類為file或folder; 資料夾內放一檔
+        //put: 於夾內建立一項逾時者, 種類為file或folder; 資料夾內放一檔, 亦為逾時者
         let put = (d, fn, kind) => {
             let fp = path.resolve(d, fn)
             if (kind === 'folder') {
                 fs.mkdirSync(fp, { recursive: true })
                 fs.writeFileSync(path.resolve(fp, 'keep.txt'), fn)
+                age(path.resolve(fp, 'keep.txt'))
             }
             else {
                 fs.writeFileSync(fp, fn)
@@ -1151,6 +1152,87 @@ describe('utils', function() {
                 }
             })
         }
+
+        //R-LIM-6: 對既有之檔寫入不更新所在資料夾之修改時間, 故以其內各項目最新者計
+        it('作業夾之時間以其自身與其內各項目最新者計: 任一層有新寫之檔即保留, 全部逾時才刪; 其內之連結只看其自身', function() {
+            let d = path.resolve(fdTmp, 'work_newest')
+            let dTarget = path.resolve(fdTmp, 'work_newest_target')
+            fs.mkdirSync(dTarget, { recursive: true })
+            fs.writeFileSync(path.resolve(dTarget, 'keep.txt'), 'keep') //連結之目標為新
+            let mk = (k, isNew) => {
+                let dJob = path.resolve(d, job(k))
+                let dSub = path.resolve(dJob, 'imgs', 'a')
+                fs.mkdirSync(dSub, { recursive: true })
+                let fps = [path.resolve(dJob, 'in.md'), path.resolve(dSub, 'b.png')]
+                for (let fp of fps) {
+                    fs.writeFileSync(fp, 'x')
+                    age(fp)
+                }
+                if (isNew !== null) {
+                    age(fps[isNew], 0) //其後又寫入
+                }
+                else {
+                    let fpLink = path.resolve(dSub, 'lnk')
+                    fs.symlinkSync(dTarget, fpLink, 'junction')
+                    let t = (Date.now() - 2 * 3600 * 1000) / 1000
+                    fs.lutimesSync(fpLink, t, t)
+                }
+                for (let fp of [dSub, path.dirname(dSub), dJob]) {
+                    age(fp)
+                }
+            }
+            mk('top', 0)
+            mk('deep', 1)
+            mk('old', null)
+            assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
+            assert.strict.deepEqual(fs.readdirSync(d).sort(), [job('deep'), job('top')])
+            assert.strict.deepEqual(fs.readdirSync(dTarget), ['keep.txt'])
+        })
+
+        it('作業夾內有讀不到時間之項目者不刪', function() {
+            let d = path.resolve(fdTmp, 'work_unread')
+            put(d, job('a'), 'folder')
+            put(d, job('b'), 'folder')
+            let bad = path.resolve(d, job('a'), 'keep.txt')
+            for (let k of ['a', 'b']) {
+                age(path.resolve(d, job(k), 'keep.txt'))
+                age(path.resolve(d, job(k)))
+            }
+            let ori = fs.lstatSync
+            fs.lstatSync = (fp, ...a) => {
+                if (path.resolve(String(fp)) === bad) {
+                    throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+                }
+                return ori.call(fs, fp, ...a)
+            }
+            try {
+                assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
+            }
+            finally {
+                fs.lstatSync = ori
+            }
+            assert.strict.deepEqual([fs.readdirSync(d), fs.existsSync(bad)], [[job('a')], true])
+        })
+
+        it('逾msAge才刪: 存放時間恰為msAge者保留, 多1毫秒即刪', function() {
+            let d = path.resolve(fdTmp, 'work_edge')
+            put(d, job('a'), 'folder')
+            let t = 1700000000 //整數秒, 存入檔案系統後不失真
+            fs.utimesSync(path.resolve(d, job('a'), 'keep.txt'), t, t)
+            fs.utimesSync(path.resolve(d, job('a')), t, t)
+            let ori = Date.now
+            let run = (ms) => {
+                Date.now = () => t * 1000 + ms
+                try {
+                    return cleanWorkDir(d, { msAge: 5000 })
+                }
+                finally {
+                    Date.now = ori
+                }
+            }
+            assert.strict.deepEqual([run(5000), fs.readdirSync(d)], [0, [job('a')]])
+            assert.strict.deepEqual([run(5001), fs.readdirSync(d)], [1, []])
+        })
 
         //MD12(K3例外: 決定刪除時機之鍵): msAge給了而無效即拋錯且不刪除; 未給採預設6小時
         it('msAge給了而非正數即拋錯且不刪除任何作業夾; 未給採預設6小時', function() {
@@ -1308,7 +1390,10 @@ describe('utils', function() {
             fs.mkdirSync(dTarget, { recursive: true })
             fs.writeFileSync(path.resolve(dTarget, 'keep.txt'), 'keep')
             put(d, job('inner'), 'folder')
-            fs.symlinkSync(dTarget, path.resolve(d, job('inner'), 'link'), 'junction')
+            let fpLink = path.resolve(d, job('inner'), 'link')
+            fs.symlinkSync(dTarget, fpLink, 'junction')
+            let tOld = (Date.now() - 2 * 3600 * 1000) / 1000
+            fs.lutimesSync(fpLink, tOld, tOld)
             age(path.resolve(d, job('inner')))
             assert.strict.equal(cleanWorkDir(d, { msAge: 3600 * 1000 }), 1)
             assert.strict.deepEqual(fs.readdirSync(d), [])
@@ -1460,6 +1545,14 @@ describe('utils', function() {
             assert.strict.deepEqual(normReqOpt(o, ['b']), { a: 1 })
             assert.strict.deepEqual(o, { a: 1, b: 2 })
             assert.strict.deepEqual(normReqOpt(o, 'b'), { a: 1, b: 2 }) //omit非陣列視為無
+            let t = normReqOpt({
+                a: 1,
+                get b() {
+                    throw new Error('from getter')
+                },
+            })
+            assert.strict.equal(t.a, 1)
+            assert.strict.throws(() => t.b, { message: 'invalid opt.b: must be a readable value' }) //讀取拋錯之鍵於取用時才拋, 訊息不含原錯誤之文字
             for (let v of [false, undefined, null, 'false', '', 1, []]) {
                 assert.strict.equal(normReqOpt(v), false, JSON.stringify(v))
             }

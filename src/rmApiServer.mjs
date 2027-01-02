@@ -18,9 +18,9 @@ import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import Hapi from '@hapi/hapi'
 import createServGate from 'w-serv-gate/src/createServGate.mjs'
+import { hasBannedFields } from 'w-html2docx/src/docxFields.mjs'
 import cvMdTo from './cvMdTo.mjs'
 import chkDocxRels from './docxExtRels.mjs'
-import { hasBannedFields } from './docxFields.mjs'
 import { toErrText, stageOfFail, msgQueueTimeout, checkDocxReady, getQueueSize, genFpTmpl, cleanWorkDir, stripDataUri, normTocReq, normKeepReq, normMd2htmlReq, normHtml2docxReq } from './utils.mjs'
 
 
@@ -652,10 +652,18 @@ async function rmApiServer(opt = {}) {
     }, 3600 * 1000)
     idInterval.unref()
 
-    //stop
-    let stop = async () => {
-        clearInterval(idInterval)
-        await server.stop()
+    //stop: 停止進行中與停止後再呼叫者皆得首次之Promise(hapi於停止進行中再呼叫會拋錯); 其後經server再次啟動者重新計
+    //  關閉動作延至下一個微任務, 使其同步執行之事件處理函數內再呼叫stop者亦得同一個
+    let pmStop = null
+    server.events.on('start', () => {
+        pmStop = null
+    })
+    let stop = () => {
+        pmStop = pmStop ?? Promise.resolve().then(async () => {
+            clearInterval(idInterval)
+            await server.stop()
+        })
+        return pmStop
     }
 
     return {

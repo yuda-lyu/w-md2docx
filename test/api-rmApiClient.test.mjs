@@ -641,6 +641,39 @@ describe('rmApiClient', function() {
         })
 
         //R-SEC-3: 服務端之缺圖訊息為固定文字, 檔名只在missing; 用戶端附於訊息之後, 使用者才知道缺哪些
+        //規則帳本 R-SEC-3: 訊息不回顯本機路徑
+        it('來源md、模板檔、圖檔存在而讀取失敗: 不送出請求, 訊息為固定說明與錯誤碼, 不含本機路徑', async function() {
+            let fd = path.resolve(fdTmpRoot, 'unread')
+            fs.mkdirSync(path.resolve(fd, 'imgs'), { recursive: true })
+            let fps = { md: path.resolve(fd, 'a.md'), temp: path.resolve(fd, 't.docx'), img: path.resolve(fd, 'imgs', 'p.png') }
+            fs.writeFileSync(fps.md, '![p](imgs/p.png)')
+            fs.writeFileSync(fps.temp, 'T')
+            fs.writeFileSync(fps.img, genTallPng(4, 4))
+            let opt = { fpInMd: fps.md, fpInTemp: fps.temp, fpOutHtml: path.resolve(fd, 'o.html'), url: 'http://127.0.0.1:1', retries: 0 }
+            let msgs = { md: 'can not read opt.fpInMd: EBUSY', temp: 'can not read opt.fpInTemp: EBUSY', img: 'can not read the asset file referenced in md (imgs/p.png): EBUSY' }
+            let ori = fs.readFileSync
+            for (let k of Object.keys(msgs)) {
+                fs.readFileSync = (fp, ...a) => {
+                    if (path.resolve(String(fp)) === fps[k]) {
+                        throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${fp}'`), { code: 'EBUSY' })
+                    }
+                    return ori.call(fs, fp, ...a)
+                }
+                try {
+                    let { calls } = await withFetchSpy(async () => fakeRes(), () => assert.rejects(cvMdTo(opt), (e) => e === msgs[k], k))
+                    assert.strict.equal(calls.length, 0, k)
+                    if (k === 'img') {
+                        await assert.rejects(readAssets('![p](imgs/p.png)', fd), (e) => e instanceof Error && e.message === msgs.img)
+                    }
+                }
+                finally {
+                    fs.readFileSync = ori
+                }
+            }
+            let { value, calls } = await withFetchSpy(async () => fakeRes(), () => cvMdTo(opt)) //對照: 讀得到時照常送出
+            assert.strict.deepEqual([typeof value, calls.length], ['object', 1])
+        })
+
         it('服務回覆之missing附於訊息之後: 只取非空白字串, 至多10個, 每個單行並以200字元為限; 沒有可列者訊息不變', async function() {
             let base = 'Conversion failed: zz'
             let many = Array.from({ length: 11 }, (v, k) => `p${k}.png`)

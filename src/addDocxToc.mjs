@@ -8,8 +8,9 @@ import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsCopyFileSafe from 'wsemi/src/fsCopyFileSafe.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
+import { lockFields, unlockFields } from 'w-html2docx/src/docxFields.mjs'
+import { readAuthors, dropRevAuthors, clearAuthors } from 'w-html2docx/src/docxAuthors.mjs'
 import { prepDocxToc, checkDocxToc } from './docxToc.mjs'
-import { lockFields, unlockFields } from './docxFields.mjs'
 import { toErrText, readQueueTimeoutMs, runExclusive, assertReadable } from './utils.mjs'
 
 
@@ -94,11 +95,13 @@ function fromClixml(s) {
 //  -NoProfile: 不載入使用者設定檔; -NonInteractive: 不出現提示; 不加 -ExecutionPolicy(執行原則只管腳本檔, 不影響 -EncodedCommand), 亦不加 -WindowStyle(execProcess 已隱藏視窗)
 //  env 以 execProcess 之 opt.env 逐次給, 只作用於該次子程序; 不寫 process.env(整個行程共用, 行程內另有一份本套件同時更新目錄時會互相改寫而處理到對方之檔)
 //  codeCmd 'auto': stdout 為腳本設定之 UTF-8, stderr 為系統字碼頁(中文 Windows 為 cp950), 兩串流各自判定
+//  程式以完整路徑啟動: 只給名稱時 Windows 先找工作目錄與 PATH, 其內之同名檔會被執行
 //  resolve 離開碼 0 時之輸出字串; reject 為 execProcess 之錯誤字串(離開碼非 0 為 `code[N]:\n輸出`, 逾時為 `timeout[Nms]:\n輸出`), 皆已還原 CLIXML
 async function execPs(script, env, timeout) {
+    let prog = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     let args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
     try {
-        let r = await execProcess('powershell.exe', args, { codeCmd: 'auto', timeout, env })
+        let r = await execProcess(prog, args, { codeCmd: 'auto', timeout, env })
         return fromClixml(String(r))
     }
     catch (e) {
@@ -147,7 +150,9 @@ function readTimeoutMs(opt) {
  *
  * 標題以段落之大綱階層判斷，第1個標題即視為正文之始(前置章節除外)：Markdown以單一#為文件標題、##為章者，文件標題會列為目錄第1層且正文自其起算；欲置於封面請以非標題之段落撰寫(如<div pretitle>)。
  *
- * 欄位只更新只用文件自身內容者(目錄與交互參照、編號、頁碼與節、日期、統計、標題等文件摘要、運算與條件等，見docxFields.mjs之namesFree)；其餘保有模板或原檔之文字：會讀別的檔案、連線或詢問者(如INCLUDEPICTURE、INCLUDETEXT、LINK、DATABASE、FILLIN)、會帶出執行主機或暫存檔之資料者(如FILENAME、AUTHOR、USERNAME、TEMPLATE)、合併列印與表單等欄位，以及不認得者。此類欄位於更新期間鎖定、存檔後解除，日後於Word內可照常更新。
+ * 欄位只更新只用文件自身內容者(目錄與交互參照、編號、頁碼與節、日期、統計、標題等文件摘要、運算與條件等，見w-html2docx之docxFields.mjs之namesFree)；其餘保有模板或原檔之文字：會讀別的檔案、連線或詢問者(如INCLUDEPICTURE、INCLUDETEXT、LINK、DATABASE、FILLIN)、會帶出執行主機或暫存檔之資料者(如FILENAME、AUTHOR、USERNAME、TEMPLATE)、合併列印與表單等欄位，以及不認得者。此類欄位於更新期間鎖定、存檔後解除，日後於Word內可照常更新。
+ *
+ * Word存檔時寫入之執行者名稱一律清除：最後修改者為空字串，作者維持原檔自帶者(沒有者為空字串)，原檔開啟追蹤修訂者，本次所記之修訂之作者為空字串。
  *
  * Word更新以Windows內建之PowerShell 5.1(powershell.exe)經COM驅動，檔案位置以環境變數只給該次子行程(不改動本行程之環境變數)，腳本以-EncodedCommand帶於命令列、不寫成檔案(獨立之腳本檔會被防毒軟體誤判隔離，且VBScript已公告淘汰，故不使用)；故需Windows、Microsoft Word與powershell.exe。逾時被終止時，經COM啟動之WINWORD行程可能殘留，須人工確認後結束。
  *
@@ -225,7 +230,12 @@ async function addDocxToc(fpDocx, opt = {}) {
     try {
         let locked = lockFields(prep.u8) //只讓只用文件自身內容之欄位更新, 其餘於 Word 更新期間鎖定(規則帳本 R-FIELD-1)
         fs.writeFileSync(fpTmpIn, locked.u8)
-        let rWord = await runExclusive(() => runWord(fpTmpIn, fpTmpOut, timeoutMs), { queueTimeoutMs })
+        let authors = readAuthors(prep.u8)
+        let msWord = 0
+        let rWord = await runExclusive(() => {
+            msWord = Date.now()
+            return runWord(fpTmpIn, fpTmpOut, timeoutMs)
+        }, { queueTimeoutMs })
         if (!fsIsFile(fpTmpOut) || fs.statSync(fpTmpOut).size === 0) {
             return Promise.reject('Word reported success but the updated docx was not generated')
         }
@@ -235,9 +245,12 @@ async function addDocxToc(fpDocx, opt = {}) {
         if (!chk.ok) {
             return Promise.reject(`TOC check failed (${chk.errs.length}): ${chk.errs.slice(0, 5).join('; ')}`)
         }
-        if (locked.keep !== null) {
-            fs.writeFileSync(fpTmpOut, unlockFields(u8Word, locked.keep))
+        let u8 = locked.keep === null ? u8Word : unlockFields(u8Word, locked.keep)
+        u8 = authors.isTracked ? dropRevAuthors(u8, msWord) : u8
+        if (u8 !== u8Word) {
+            fs.writeFileSync(fpTmpOut, u8)
         }
+        clearAuthors(fpTmpOut, authors.creator) //Word 存檔時寫入執行者之名稱, 作者維持為原檔自帶者(w-html2docx 規則帳本 R-AUTHOR-01)
 
         //覆寫原檔: 以 wsemi fsCopyFileSafe 先複製為同夾暫存檔再改名取代, 寫到一半中斷時原檔不變; 占用類錯誤於其內同步等待後重試
         //  retries 9: 等候合計 50×(1+…+9)=2250 毫秒; 其預設 3 次只等 300 毫秒, 防毒或索引器之短暫占用即會使已算好之目錄作廢

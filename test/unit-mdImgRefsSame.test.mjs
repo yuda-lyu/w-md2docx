@@ -99,7 +99,7 @@ describe('readAssets(與轉檔端比對)', function() {
             }
             let h = fs.readFileSync(fpHtml, 'utf8')
             let pre = path.resolve(fdTmp, 'p') + path.sep
-            let unesc = (s) => s.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&#39;', '\'').replaceAll('&amp;', '&')
+            let unesc = (s) => s.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replace(/&(?:amp|#x([0-9A-F]+));/gi, (m, v) => (v ? String.fromCodePoint(parseInt(v, 16)) : '&')) //w-md2html將圖檔路徑內之&等字元寫成數字字元參照
             let local = [...new Set([...h.matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g)].map((m) => unesc(m[1])).filter((s) => s.startsWith(pre)).map((s) => s.slice(pre.length)))].sort()
 
             let sent = [...new Set(assets.map((v) => Buffer.from(v.base64, 'base64').toString('utf8')))].sort()

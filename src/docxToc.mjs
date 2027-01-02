@@ -1,11 +1,13 @@
 import { unzipSync, strFromU8, strToU8 } from 'fflate'
+import escapeRegExp from 'lodash-es/escapeRegExp.js'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx } from './docxXml.mjs'
+import { unesc, writeDocx } from 'w-html2docx/src/docxXml.mjs'
+import { esc, textOf, tElem, pPrOf, editPPr, scanParas, createEdits } from './docxXml.mjs'
 import { labelsDef, normLabels, hasObj, findCaptions, warnCapsLike, addKeepLines, addKeepNext, planKeepNext } from './docxKeep.mjs'
 
 
@@ -64,10 +66,7 @@ function normTocOpt(opt = {}) {
     }
 
     //headStyles
-    let headStyles = rd('headStyles', null, (v) => isarr(v) && v.length > 0 && v.every(isestr), 'a non-empty array of non-empty strings')
-    if (headStyles === null) {
-        headStyles = [...tocDef.headStyles]
-    }
+    let headStyles = rd.arr('headStyles', [...tocDef.headStyles], { check: isestr, min: 1 }, 'a non-empty array of non-empty strings')
 
     //pageNumbers, keepLines, keepWithObject, replaceTocStyles
     let bols = {}
@@ -182,7 +181,7 @@ function partDraws(x, si) {
 
 //relPart: 依 document.xml 之關聯檔取關聯編號所指部件於 docx 內之路徑, 查無或為外部者回傳空字串
 function relPart(rels, id) {
-    let r = (rels.match(new RegExp(`<Relationship\\b[^>]*\\sId="${escRe(id)}"[^>]*>`)) || [''])[0]
+    let r = (rels.match(new RegExp(`<Relationship\\b[^>]*\\sId="${escapeRegExp(String(id))}"[^>]*>`)) || [''])[0]
     let t = (r.match(/\sTarget="([^"]+)"/) || [])[1]
     if (!t || /\sTargetMode="External"/.test(r)) {
         return ''
@@ -398,7 +397,7 @@ function prepDocxToc(u8, opt = {}) {
         let id = si.idOf(name)
         if (id) {
             //既有同名樣式須為粗體, 否則標題移除直接粗體後外觀會改變
-            let mSty = sty.match(new RegExp(`<w:style\\b[^>]*w:styleId="${escRe(id)}"[^>]*>[\\s\\S]*?</w:style>`))
+            let mSty = sty.match(new RegExp(`<w:style\\b[^>]*w:styleId="${escapeRegExp(String(id))}"[^>]*>[\\s\\S]*?</w:style>`))
             if (!mSty || !/<w:b\/>|<w:b w:val="(?:1|true|on)"\/>/.test(mSty[0])) {
                 throw new Error(`the template has a style named "${name}" that is not bold, please specify another name with headStyles`)
             }
@@ -560,7 +559,7 @@ function prepDocxToc(u8, opt = {}) {
         }
         id = id || idNew
         let xml = `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${esc(name)}"/>${si.defId ? `<w:basedOn w:val="${si.defId}"/><w:next w:val="${si.defId}"/>` : ''}<w:uiPriority w:val="${ui}"/><w:unhideWhenUsed/><w:pPr>${pPr}</w:pPr><w:rPr>${rPr}</w:rPr></w:style>`
-        let re = new RegExp(`<w:style\\b[^>]*w:styleId="${escRe(id)}"[^>]*>[\\s\\S]*?</w:style>`)
+        let re = new RegExp(`<w:style\\b[^>]*w:styleId="${escapeRegExp(String(id))}"[^>]*>[\\s\\S]*?</w:style>`)
         sty = re.test(sty) ? sty.replace(re, () => xml) : insBefore(sty, '</w:styles>', xml)
     }
     for (let lv = l0; lv <= l1; lv++) {

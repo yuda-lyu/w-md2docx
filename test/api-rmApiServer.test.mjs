@@ -430,6 +430,26 @@ describe('rmApiServer', function() {
         await assert.rejects(rmApiServer('x'), (e) => e instanceof Error && e.message === 'invalid opt: must be a readable object')
     })
 
+    //規則帳本 R-STOP-1: 停止可重複呼叫
+    it('stop: 停止進行中、停止事件內與停止後再呼叫者皆得同一結果而不拋錯; 經server再次啟動後可再停止', async function() {
+        let s = await rmApiServer({ port: 0, host: '127.0.0.1', dirWork: path.resolve(fdTmp, 'work2') })
+        let nStop = 0
+        let inner = []
+        s.server.events.on('stop', () => {
+            nStop++
+            inner.push(s.stop())
+        })
+        let rs = await Promise.allSettled([s.stop(), s.stop()])
+        assert.strict.deepEqual(rs, [{ status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }])
+        await Promise.all(inner)
+        await s.stop()
+        assert.strict.deepEqual([nStop, s.server.info.started], [1, 0])
+        await s.server.start()
+        assert.strict.equal(s.server.info.started > 0, true)
+        await s.stop()
+        assert.strict.deepEqual([nStop, s.server.info.started], [2, 0])
+    })
+
     //MD-D1: token未給、null、''不啟用認證; 有效token去除前後空白後啟用
     it('token未給/null/空字串不啟用認證; 前後空白去除後啟用', async function() {
         for (let o of [{}, { token: null }, { token: '' }]) {

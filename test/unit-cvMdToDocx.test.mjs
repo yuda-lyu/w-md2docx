@@ -700,6 +700,8 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
                 ['word/document.xml', /<w:body>/, `$&${paras}`],
                 ['word/footer1.xml', /<\/w:ftr>/, `${paras}$&`],
                 ['word/settings.xml', /<w:settings\b[^>]*>/, '$&<w:updateFields w:val="true"/>'],
+                ['docProps/core.xml', /(?<=<dc:creator>)/, '範例單位'],
+                ['docProps/core.xml', /(?<=<cp:lastModifiedBy>)/, '範例人員'],
             ]) {
                 z[k] = strToU8(strFromU8(z[k]).replace(re, to.replace(/\$(?!&)/g, '$$$$')))
             }
@@ -741,6 +743,10 @@ describe('addDocxToc Word更新(Windows; 有Word時實際調用Word)', function(
                     assert.strict.deepEqual(texts.slice(0, -1).map((v) => s.split(`>${v}<`).length - 1), Array(texts.length - 1).fill(nTimes), `${name} ${k}`) //移除欄位者文字仍在
                 }
                 assert.strict.equal(nPart, name === 'md' ? 1 : 2, name)
+
+                //R-AUTHOR-1: 目錄更新時Word第二次存檔, 作者仍為模板所載者, 最後修改者為空; 執行環境之使用者名稱不出現於文件資訊
+                let core = strFromU8(z['docProps/core.xml'])
+                assert.strict.deepEqual(['dc:creator', 'cp:lastModifiedBy'].map((k) => core.match(new RegExp(`<${k}>([^<]*)</${k}>`))?.[1]), [name === 'md' ? '' : '範例單位', ''], name)
             }
         }
         finally {
@@ -1157,6 +1163,27 @@ describe('cvMdToDocx 圖片內嵌於docx(需Windows+Microsoft Word)', function()
         assert.strict.equal(nTmpHtmlOfThisProcess(), n0)
     })
 
+    //R-IMG-5: 以檔案給之SVG由w-html2docx於內嵌前檢查內容, 不成為破圖
+    it('以檔案給之損壞或不是SVG之.svg: reject並逐一列出來源, 有效者不列入; 不產出docx、不留中介html', async function() {
+        this.timeout(300000)
+        let fpMdBad = path.resolve(fd, 'badsvg.md')
+        let fpDocx = path.resolve(fd, 'badsvg.docx')
+        let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#3060c0"/></svg>'
+        for (let [fn, v] of [['壞 a.svg', svg.slice(0, 60)], ['b.svg', '<html><body>x</body></html>'], ['good.svg', svg]]) {
+            fs.writeFileSync(path.resolve(fd, fn), v, 'utf8')
+        }
+        fs.writeFileSync(fpMdBad, '# t\n\n![甲](<壞 a.svg>)\n\n![乙](b.svg)\n\n![丙](good.svg)\n', 'utf8')
+        let n0 = nTmpHtmlOfThisProcess()
+        let err = null
+        await cvMdToDocx(fpMdBad, fpDocx, { fpInTemp }).catch((e) => {
+            err = e
+        })
+        let srcs = String(err).match(/^unresolved linked picture: .*$/gm) ?? []
+        assert.strict.deepEqual(srcs.map((v) => path.basename(decodeURIComponent(v.trim()).replaceAll('\\', '/'))), ['壞 a.svg', 'b.svg'], String(err))
+        assert.strict.equal(fs.existsSync(fpDocx), false)
+        assert.strict.equal(nTmpHtmlOfThisProcess(), n0)
+    })
+
 })
 
 
@@ -1335,6 +1362,7 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         `import fs from 'fs'`,
         `let m = await import(process.env.T_MOD)`,
         `let r = null, err = null`,
+        `process.env.SystemRoot = process.env.T_SYSROOT || process.env.SystemRoot`,
         `await m.default(process.env.T_MD, process.env.T_DOCX, JSON.parse(process.env.T_OPT)).then((v) => { r = v }).catch((e) => { err = e })`,
         `process.stdout.write('@@RESULT@@' + JSON.stringify({ r, err, exists: fs.existsSync(process.env.T_DOCX) }))`,
     ].join('\n')
@@ -1407,10 +1435,10 @@ describe('cvMdToDocx 轉檔後處理(假轉檔器, 不需Word)', function() {
         assert.strict.equal(res.exists, false)
     })
 
-    it('powershell.exe無法啟動(PATH不含)時: Word更新失敗之原因為spawn[…], 不產出docx而reject, 不嘗試其他腳本檔', function() {
+    it('powershell.exe無法啟動(系統資料夾下沒有)時: Word更新失敗之原因為spawn[…], 不產出docx而reject, 不嘗試其他腳本檔', function() {
         this.timeout(180000)
-        //PATH 清空使 powershell.exe 找不到(node 本身以絕對路徑啟動); Windows 之環境變數名稱不分大小寫, 兩種寫法皆清
-        let res = conv(fpWord, 'nops', { toc: true }, { PATH: '', Path: '' })
+        //以系統資料夾下之完整路徑啟動, 故以不存在之系統資料夾使其找不到; 子行程啟動後才改, 因node本身之啟動須用到系統資料夾
+        let res = conv(fpWord, 'nops', { toc: true }, { T_SYSROOT: path.resolve(fdTmp, 'nosys') })
         assert.strict.equal(res.r, null)
         assert.strict.equal(/^Failed to add the TOC: Word failed to update the fields: spawn\[[A-Z]+\]:/.test(String(res.err)), true, String(res.err))
         assert.strict.equal(res.exists, false)

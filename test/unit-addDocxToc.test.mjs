@@ -6,7 +6,7 @@ import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'
 import addDocxToc, { psScript, execPs, fromClixml } from '../src/addDocxToc.mjs'
 import * as AT from '../src/addDocxToc.mjs' //新增之具名匯出(readTimeoutMs)以命名空間取得, 使改前之src仍可載入而只紅新案
 import { prepDocxToc } from '../src/docxToc.mjs'
-import { lockFields } from '../src/docxFields.mjs'
+import { lockFields } from 'w-html2docx/src/docxFields.mjs'
 import runWithFakeHtml2docx from './tools/fakeHtml2docx.mjs'
 import { parts, buildDocx, getSectFinal, simulateWordToc, field } from './tools/docxFixture.mjs'
 import { sha, nTmpToc, bodyWord, snapPs1 } from './tools/tocFixture.mjs'
@@ -81,6 +81,23 @@ describe('addDocxToc', function() {
         let logs = []
         assert.strict.equal(AT.readTimeoutMs({ timeoutMs: -987654, debug: true, funLog: (m) => logs.push(m) }), 1800000)
         assert.strict.deepEqual(logs, ['[w-md2docx addDocxToc] invalid opt.timeoutMs: must be an integer of milliseconds from 1 to 2147483647, using default 1800000'])
+    })
+
+    it('execPs: 程式自SystemRoot所指之系統資料夾啟動; 沒有該變數者自C:\\Windows啟動', async function() {
+        this.timeout(120000)
+        let ori = process.env.SystemRoot
+        let run = () => execPs(psProbe, { W_MD2DOCX_SRC: 'a', W_MD2DOCX_DST: 'b', SystemRoot: ori }, 60000).then((r) => r.trim(), (e) => `reject ${e}`)
+        try {
+            process.env.SystemRoot = path.resolve(fdTmp, 'no-such-root')
+            assert.match(await run(), /^reject spawn\[ENOENT\]:/) //不改用他處之同名程式
+            if (ori.toLowerCase() === 'c:\\windows') {
+                delete process.env.SystemRoot
+                assert.strict.equal(await run(), '[a][b]')
+            }
+        }
+        finally {
+            process.env.SystemRoot = ori
+        }
     })
 
     it('execPs: 路徑經環境變數原樣帶入(含空白、中文、引號與&^%!;,=\'`$), 只給該次子程序而不改動process.env, 無.ps1落地', async function() {
@@ -265,8 +282,9 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
     //  複製(fs.copyFileSync 與 fs.promises.copyFile)與改名(fs.renameSync)各記其引數; patch 為程式文字, 可設定 onCopy、onRename 取代實際之動作(ori 為原函數)
     //  Atomics.wait 換成只記毫秒數而不等待
     //  u8 為輸入之 docx, 未給用 fpOri; fpWord 為 Word 更新後之 docx, 未給用 fpNew
-    //  回傳 { r, err, copy, rename, waits, srcs(各次交給 Word 之 docx, base64) } 與執行後之 names(原檔所在資料夾之內容)、tmps(系統暫存夾之內容)
-    let run = (name, patch = '', u8 = fs.readFileSync(fpOri), fpWord = fpNew) => {
+    //  opt 為 addDocxToc 之設定, 未給者不帶該引數
+    //  回傳 { r, err, copy, rename, waits, srcs(各次交給 Word 之 docx, base64), timeouts(各次交給子程序之時限) } 與執行後之 names(原檔所在資料夾之內容)、tmps(系統暫存夾之內容)
+    let run = (name, patch = '', u8 = fs.readFileSync(fpOri), fpWord = fpNew, opt = undefined) => {
         let fd = path.resolve(fdTmp, name)
         let fdSys = path.resolve(fdTmp, `${name}-sys`)
         fs.mkdirSync(fd)
@@ -278,7 +296,7 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
             `let { default: addDocxToc } = await import(process.env.T_MOD)`,
             `let fp = process.env.T_FP`,
             `let copy = [], rename = [], waits = []`,
-            `let finish = (o) => fs.writeSync(1, '@@RESULT@@' + JSON.stringify({ ...o, copy, rename, waits, nWord: globalThis.fakeWordCalls, srcs: globalThis.fakeWordSrcs }))`,
+            `let finish = (o) => fs.writeSync(1, '@@RESULT@@' + JSON.stringify({ ...o, copy, rename, waits, nWord: globalThis.fakeWordCalls, srcs: globalThis.fakeWordSrcs, timeouts: globalThis.fakeWordTimeouts }))`,
             `let ori = { copy: fs.copyFileSync, rename: fs.renameSync }`,
             `let onCopy = (...a) => ori.copy.apply(fs, a)`,
             `let onRename = (...a) => ori.rename.apply(fs, a)`,
@@ -288,7 +306,7 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
             `fs.renameSync = (...a) => { rename.push(a.slice(0, 2)); return onRename(...a) }`,
             `Atomics.wait = (a, i, v, ms) => { waits.push(ms); return 'timed-out' }`,
             `let r = null, err = null`,
-            `await addDocxToc(fp).then((v) => { r = v }, (e) => { err = e })`,
+            `await addDocxToc(fp${opt === undefined ? '' : `, ${JSON.stringify(opt)}`}).then((v) => { r = v }, (e) => { err = e })`,
             `finish({ r, err })`,
         ].join('\n')
         let o = runWithFakeHtml2docx(script, {
@@ -339,6 +357,49 @@ describe('addDocxToc 覆寫原檔(以替身代替Word)', function() {
             assert.strict.equal(read(new Uint8Array(fs.readFileSync(o.fp))), xml, code)
             assert.strict.equal(sha(o.fp) === sha(fpWord), nLock === 0, code) //沒有此類欄位者, 原檔即 Word 所存之內容
         }
+    })
+
+    //規則帳本 R-AUTHOR-1: Word存檔時寫入之執行者名稱不留在產物
+    it('作者: 原檔自帶者保留, 沒有者為空字串; 最後修改者為空字串; 追蹤修訂中本次所記者之作者為空字串, 既有之修訂與其餘部件不變', function() {
+        let core = (creator, last) => `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>題</dc:title><dc:creator>${creator}</dc:creator><cp:lastModifiedBy>${last}</cp:lastModifiedBy></cp:coreProperties>`
+        let ins = (author, date) => `<w:ins w:id="1" w:author="${author}" w:date="${date}"><w:r><w:t>x</w:t></w:r></w:ins>`
+        let ftr = (s) => `<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p>${s}</w:p></w:ftr>`
+        let part = 'word/footer9.xml'
+        let old = ins('HOST', '2020-01-01T00:00:00Z')
+        let now = '2099-01-01T00:00:00Z'
+        for (let [i, [creator, isTracked]] of [['某單位', false], ['', false], ['某單位', true]].entries()) {
+            let z = unzipSync(new Uint8Array(fs.readFileSync(fpOri)))
+            let sett = strFromU8(z['word/settings.xml']).replace(/<w:trackRevisions[^>]*>/g, '')
+            let u8 = zipSync({ ...z, 'docProps/core.xml': strToU8(core(creator, '前一人')), [part]: strToU8(ftr(old)), 'word/settings.xml': strToU8(isTracked ? sett.replace(/(<w:settings\b[^>]*>)/, '$1<w:trackRevisions/>') : sett) })
+            let prep = prepDocxToc(u8, {})
+            let w = unzipSync(simulateWordToc(prep.u8, prep.info))
+            let word = { ...w, 'docProps/core.xml': strToU8(core(creator || 'HOST', 'HOST')), [part]: strToU8(ftr(old + ins('HOST', now))) }
+            let fpWord = path.resolve(fdTmp, `author${i}-word.docx`)
+            fs.writeFileSync(fpWord, zipSync(word))
+            let o = run(`author${i}`, '', u8, fpWord)
+            assert.strict.equal(o.err, null)
+            let r = unzipSync(new Uint8Array(fs.readFileSync(o.fp)))
+            assert.strict.equal(strFromU8(r['docProps/core.xml']), core(creator, ''), creator)
+            assert.strict.equal(strFromU8(r[part]), ftr(old + ins(isTracked ? '' : 'HOST', now)), `${isTracked}`)
+            assert.strict.deepEqual(Object.keys(r), Object.keys(word))
+            for (let k of Object.keys(word).filter((v) => v !== 'docProps/core.xml' && v !== part)) {
+                assert.ok(Buffer.from(r[k]).equals(Buffer.from(word[k])), k)
+            }
+        }
+    })
+
+    it('timeoutMs為交給Word之時限, 未給為1800000', function() {
+        assert.strict.deepEqual(run('timeout-given', '', undefined, undefined, { timeoutMs: 123456 }).timeouts, [123456])
+        assert.strict.deepEqual(run('timeout-default').timeouts, [1800000])
+    })
+
+    it('Word回報成功而產出為空檔: reject, 原檔不變, 不留暫存檔', function() {
+        let fpEmpty = path.resolve(fdTmp, 'empty.docx')
+        fs.writeFileSync(fpEmpty, '')
+        let o = run('empty', '', undefined, fpEmpty)
+        assert.strict.equal(o.err, 'Word reported success but the updated docx was not generated')
+        assert.strict.equal(sha(o.fp), shaOri)
+        assert.strict.deepEqual([o.names, o.tmps, o.copy, o.rename], [['a.docx'], [], [], []])
     })
 
     it('寫到一半而行程中止: 原檔不變', function() {

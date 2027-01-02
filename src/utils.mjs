@@ -649,10 +649,19 @@ function kindOfWorkName(fn) {
 }
 
 
+//msNewest: 取檔案, 或資料夾與其內各項目, 最新之修改時刻(Unix毫秒); 連結只看其自身; 任一項讀不到時間者拋錯
+//why: 對既有之檔寫入不會更新所在資料夾之修改時間, 只看資料夾會誤判使用中之作業夾為逾時
+function msNewest(fp) {
+    let st = fs.lstatSync(fp)
+    let fns = st.isDirectory() ? fs.readdirSync(fp) : []
+    return fns.reduce((ms, fn) => Math.max(ms, msNewest(path.join(fp, fn))), st.mtimeMs)
+}
+
+
 /**
  * 清除工作資料夾內逾時未刪之作業夾與暫存模板
  *
- * 只刪本套件自己寫出之名稱與種類：作業夾為名稱全文符合'job_<16個英數>'之資料夾，暫存模板為名稱全文符合'tmpl_<pid>.<8個英數>.docx'之一般檔案，1.0.90(含)以前之命名('job_<毫秒時戳>_<1至6個小寫英數>'與'tmpl_<毫秒時戳>_<1至6個小寫英數>.docx')亦認得；其餘不論名稱多相近、放了多久，一律不動。兩類依同一msAge判定。
+ * 只刪本套件自己寫出之名稱與種類：作業夾為名稱全文符合'job_<16個英數>'之資料夾，暫存模板為名稱全文符合'tmpl_<pid>.<8個英數>.docx'之一般檔案，1.0.90(含)以前之命名('job_<毫秒時戳>_<1至6個小寫英數>'與'tmpl_<毫秒時戳>_<1至6個小寫英數>.docx')亦認得；其餘不論名稱多相近、放了多久，一律不動。兩類依同一msAge判定，作業夾以其自身與其內各項目最新之修改時間計，任一項讀不到時間者不刪。
  *
  * 名稱相符之連結依其自身之時間判定，只刪連結而不動其目標；作業夾內之連結亦同。工作資料夾本身可以是連結，不存在時自動建立。msAge決定刪除時機，給了而無效時拋錯而不刪除(dspec K3例外之鍵)。工作資料夾無法建立或列出時拋錯，個別項目刪不掉者略過，留待其後之清理(其內已刪去部分內容者時間會更新，約再過msAge才刪)。
  *
@@ -694,7 +703,7 @@ function cleanWorkDir(dirWork, opt = {}) {
         try {
             let st = fs.lstatSync(fp) //不跟進連結: 連結依自己之時間判定, 目標已不存在者亦可刪除
             let isOurs = st.isSymbolicLink() || (kind === 'job' ? st.isDirectory() : st.isFile())
-            if (isOurs && msNow - st.mtimeMs > msAge) {
+            if (isOurs && msNow - msNewest(fp) > msAge) {
                 fs.rmSync(fp, { recursive: true, force: true })
                 n++
             }
@@ -799,11 +808,7 @@ function normReqOpt(v, omit = []) {
         return true
     }
     if (isPlainObj(v)) {
-        let o = { ...v }
-        for (let k of isarr(omit) ? omit : []) {
-            delete o[k]
-        }
-        return o
+        return getOptReader('w-md2docx normReqOpt', v).rest(isarr(omit) ? omit : [])
     }
     return false
 }

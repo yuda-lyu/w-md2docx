@@ -83,6 +83,7 @@ function runWithFakeHtml2docx(script, opt = {}) {
             `export default async function(prog, args, opt) {`,
             `    globalThis.fakeWordCalls = (globalThis.fakeWordCalls || 0) + 1`,
             `    ;(globalThis.fakeWordSrcs ||= []).push(fs.readFileSync(opt.env.W_MD2DOCX_SRC).toString('base64'))`,
+            `    ;(globalThis.fakeWordTimeouts ||= []).push(opt.timeout ?? null)`,
             `    fs.writeFileSync(opt.env.W_MD2DOCX_DST, fs.readFileSync(process.env.FAKE_WORD_DOCX))`,
             `    return 'toc=1 tof=1 pages=4\\r\\nok\\r\\n'`,
             `}`,

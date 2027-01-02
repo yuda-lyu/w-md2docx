@@ -215,6 +215,7 @@ console.log(r.toc)
 - A field that is locked in the template stays locked.
 - `addDocxToc` called directly treats the fields of its docx in the same way (it has no `imgFdLimit`).
 - The template file is not changed: when it has such a field, Word opens a temporary copy.
+- The docx does not name the user of the computer that runs Word. Its "last modified by" is empty, and its author is the one of the template (empty when the template has none). When the template records changes (track changes), the changes recorded during the conversion have an empty author. `addDocxToc` called directly does the same with the author of its docx.
 
 #### Keep captions with figures and tables:
 > Give `keepCaption: true` (or `{ labels }`) to `cvMdToDocx`, `cvMdTo` or `rmApiClient.cvMdTo` to keep each caption on the same page as its figure or table, with or without a TOC. It only changes paragraph properties after the conversion, so Word is not called again.
@@ -541,6 +542,33 @@ Changes after `1.0.109` (templates sent to the service, fields, names, and setti
 67. **A relative path is resolved when the function is called.** This is for every path given to `cvMdToDocx`, `cvMdTo` and `readAssets`, also inside `optMd2html` and `optHtml2docx`.
     - Before: `fpInTemp` and a folder given as `imgFdLimit` were resolved later, so `process.chdir()` during the conversion could change them.
     - Now: a later `process.chdir()` makes no difference.
+    - What to do: nothing.
+
+Changes after `1.0.110` (names in the docx, modules, messages, and the service):
+
+68. **The docx does not name the user of the computer that runs Word.** This is for `cvMdToDocx`, `cvMdTo`, `addDocxToc` and the service.
+    - Before: "last modified by" was the user name set in Word, and so was the author when the template had none. With a template that records changes, it was also the author of every recorded change.
+    - Now: "last modified by" is empty, the author is the one of the template or empty, and the changes recorded during the conversion have an empty author. Nothing else in the docx differs.
+    - What to do: nothing. To show an author, set it in the template, or set the properties after the conversion.
+69. **`src/docxFields.mjs` and `src/htmlFields.mjs` moved to `w-html2docx`,** and so did `decodeXml`, `unesc`, `editText` and `writeDocx` of `src/docxXml.mjs` and `nameOf` of `src/docxExtRels.mjs`. `escRe` is removed.
+    - Before: they were files of this package. The functions of this package did not export them.
+    - Now: `w-html2docx/src/docxFields.mjs`, `w-html2docx/src/htmlFields.mjs` and `w-html2docx/src/docxXml.mjs`. `w-html2docx` treats the fields of the template and of the html itself, so calling it directly gives the same result.
+    - What to do: nothing, unless you import these files. Then change the path.
+70. **`rmApiClient.cvMdTo` gives a fixed text when a file can not be read.**
+    - Before: an `Error` of Node with the full path.
+    - Now: the string `can not read opt.fpInMd: <code>`, `can not read opt.fpInTemp: <code>` or `can not read the asset file referenced in md (<the path as written in the Markdown>): <code>`, and no request is sent.
+    - What to do: change the code that reads the `Error`.
+71. **`stop()` of `rmApiServer` can be called again.**
+    - Before: a second call while the service was stopping threw an error.
+    - Now: it returns the same Promise. After `server.start()` it stops the service again.
+    - What to do: nothing.
+72. **The service keeps a job folder as long as a file in it is newer than 6 hours.**
+    - Before: only the time of the folder itself counted, which does not change when a file in it is written again.
+    - Now: the newest time of the folder and everything in it counts. A folder in which a time can not be read is kept.
+    - What to do: nothing.
+73. **`powershell.exe` is started from the Windows folder** (`%SystemRoot%\System32\WindowsPowerShell\v1.0`) for the tables of contents.
+    - Before: by its name only, so a file of the same name in the working directory or in `PATH` could be started.
+    - Now: always the one of Windows.
     - What to do: nothing.
 
 ## Documentation

@@ -1,46 +1,8 @@
-import { zipSync, strToU8 } from 'fflate'
-import isstr from 'wsemi/src/isstr.mjs'
+import { unesc } from 'w-html2docx/src/docxXml.mjs'
 
 
-//docxXml: docx 之 XML 字串處理共用工具(添加目錄 docxToc.mjs 與圖名表名同頁 docxKeep.mjs 共用)
+//docxXml: docx 之段落 XML 字串處理共用工具(添加目錄 docxToc.mjs 與圖名表名同頁 docxKeep.mjs 共用); 部件之讀寫與實體還原見 w-html2docx/src/docxXml.mjs
 //  段落以正則切分, 不解析為 DOM; 文字方塊內之段落為巢狀段落, 呼叫端須自行排除或拒絕
-
-
-//encs: 起首兩個位元組(BOM, 或沒有BOM時之'<')所對應之編碼, 其餘為UTF-8
-let encs = { '255,254': 'utf-16le', '60,0': 'utf-16le', '254,255': 'utf-16be', '0,60': 'utf-16be' }
-
-
-/**
- * 將docx內之XML部件由位元組轉為文字
- *
- * 編碼限UTF-8與UTF-16(OPC之規定)；宣告為其他編碼、不合法之位元組、含NUL或DTD者拋錯。
- *
- * @param {Uint8Array} u8 輸入部件內容
- * @param {String} name 輸入錯誤訊息用之名稱字串，如'a relationships part'
- * @returns {String} 回傳文字字串，不含BOM
- */
-function decodeXml(u8, name) {
-    let s = new TextDecoder(encs[`${u8[0]},${u8[1]}`] || 'utf-8', { fatal: true }).decode(u8)
-    let m = s.match(/^<\?xml\s[^>]*?\sencoding\s*=\s*["']([^"']*)["']/)
-    if ((m !== null && !/^utf-(?:8|16)$/i.test(m[1])) || s.includes(String.fromCharCode(0))) {
-        throw new Error(`unsupported encoding of ${name}`)
-    }
-    if (/<!DOCTYPE/i.test(s)) {
-        throw new Error(`${name} must not have a DTD`)
-    }
-    return s
-}
-
-
-/**
- * 還原XML文字之實體
- *
- * @param {String} s 輸入XML文字字串
- * @returns {String} 回傳還原後字串
- */
-function unesc(s) {
-    return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, '\'').replace(/&amp;/g, '&')
-}
 
 
 /**
@@ -51,17 +13,6 @@ function unesc(s) {
  */
 function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
-
-/**
- * 跳脫正則表達式之特殊字元
- *
- * @param {*} s 輸入資料，轉字串後跳脫
- * @returns {String} 回傳跳脫後字串
- */
-function escRe(s) {
-    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 
@@ -184,23 +135,4 @@ function createEdits() {
 }
 
 
-/**
- * 以unzipSync之結果寫出docx，可取代部分檔案之內容
- *
- * 檔案順序沿用原docx；圖檔已壓縮故不再壓，其餘以壓縮等級6寫出。
- *
- * @param {Object} z 輸入fflate之unzipSync回傳物件
- * @param {Object} [parts={}] 輸入欲取代之檔案物件，鍵為檔名、值為文字內容
- * @returns {Uint8Array} 回傳docx內容
- */
-function writeDocx(z, parts = {}) {
-    let out = {}
-    for (let [k, v] of Object.entries(z)) {
-        let d = isstr(parts[k]) ? strToU8(parts[k]) : v
-        out[k] = /^word\/media\//.test(k) ? [d, { level: 0 }] : d
-    }
-    return zipSync(out, { level: 6 })
-}
-
-
-export { decodeXml, unesc, esc, escRe, textOf, tElem, pPrOf, editPPr, scanParas, createEdits, writeDocx }
+export { esc, textOf, tElem, pPrOf, editPPr, scanParas, createEdits }

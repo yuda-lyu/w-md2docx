@@ -1,8 +1,10 @@
 import { unzipSync, strFromU8 } from 'fflate'
+import escapeRegExp from 'lodash-es/escapeRegExp.js'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { escRe, textOf, editPPr, scanParas, createEdits, writeDocx } from './docxXml.mjs'
+import { writeDocx } from 'w-html2docx/src/docxXml.mjs'
+import { textOf, editPPr, scanParas, createEdits } from './docxXml.mjs'
 
 
 //圖名、表名之預設標籤(中文報告)
@@ -105,8 +107,8 @@ function isPicPara(p) {
  * @returns {Object} 回傳{caps,capsLike}，caps之元素為段落另加{kind,num,s,e,text}(kind為'fig'或'tab'，s與e為編號於段落文字之起訖位置)，capsLike為疑似圖名表名之段落文字陣列
  */
 function findCaptions(tops, labels) {
-    let reCap = new RegExp(`^(${escRe(labels.fig)}|${escRe(labels.tab)})(\\s*)(\\d+)\\s`)
-    let reCapLike = new RegExp(`^(?:${escRe(labels.fig)}|${escRe(labels.tab)})\\s*[\\d０-９]`)
+    let reCap = new RegExp(`^(${escapeRegExp(String(labels.fig))}|${escapeRegExp(String(labels.tab))})(\\s*)(\\d+)\\s`)
+    let reCapLike = new RegExp(`^(?:${escapeRegExp(String(labels.fig))}|${escapeRegExp(String(labels.tab))})\\s*[\\d０-９]`)
     let caps = []
     let capsLike = []
     for (let p of tops) {
